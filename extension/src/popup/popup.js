@@ -21,7 +21,6 @@ const ui = {
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const settings = await loadSettings();
-let pollTimer = null;
 
 for (const { code, label } of LANGUAGES) ui.lang.add(new Option(label, code));
 ui.lang.value = settings.targetLang;
@@ -45,7 +44,6 @@ ui.translate.addEventListener('click', async () => {
     return;
   }
   render(await send({ type: MSG.TRANSLATE_PAGE, targetLang: ui.lang.value }));
-  startPolling();
 });
 
 ui.restore.addEventListener('click', async () => {
@@ -67,15 +65,6 @@ async function send(msg) {
   }
 }
 
-function startPolling() {
-  clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    const status = await send({ type: MSG.GET_STATUS });
-    render(status);
-    if (!status || status.state !== PAGE_STATE.TRANSLATING) clearInterval(pollTimer);
-  }, 500);
-}
-
 function render(status) {
   const state = status?.state ?? PAGE_STATE.IDLE;
   const configured = ui.notice.hidden;
@@ -85,12 +74,15 @@ function render(status) {
 
   if (state === PAGE_STATE.TRANSLATING) {
     const finished = status.done + status.failed;
-    ui.status.textContent = `翻譯中… ${finished} / ${status.total} 段`;
-    ui.progress.max = status.total;
+    const requested = finished + status.pending;
+    ui.status.textContent = `翻譯中… ${finished} / ${requested} 段`;
+    ui.progress.max = requested;
     ui.progress.value = finished;
   } else if (state === PAGE_STATE.TRANSLATED) {
     const failed = status.failed ? `，${status.failed} 段失敗` : '';
-    ui.status.textContent = `已翻譯 ${status.done} 段${failed}`;
+    const rest = status.total - status.done - status.failed;
+    const later = rest > 0 ? `\n其餘 ${rest} 段會在捲動到時自動翻譯` : '';
+    ui.status.textContent = `已翻譯 ${status.done} 段${failed}${later}`;
   } else {
     ui.status.textContent = '尚未翻譯';
   }
@@ -102,7 +94,6 @@ function showError(message) {
   ui.error.textContent = message ?? '';
 }
 
-// 開啟 Popup 時先顯示目前頁面的狀態（翻譯中則持續更新）
-const initial = await send({ type: MSG.GET_STATUS });
-render(initial);
-if (initial?.state === PAGE_STATE.TRANSLATING) startPolling();
+// Popup 開著時持續更新狀態（捲動頁面時會有新的段落開始翻譯）
+render(await send({ type: MSG.GET_STATUS }));
+setInterval(async () => render(await send({ type: MSG.GET_STATUS })), 700);

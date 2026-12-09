@@ -9,9 +9,9 @@ export const MSG = {
   GET_STATUS: 'ltt/get-status',
 
   // Content Script ⇄ Background，透過長連線 port（IIR-003、IIR-004）
+  // Content Script 會隨著捲動多次送出 TRANSLATE_SEGMENTS，每一批譯文各回一次 BATCH_RESULT
   TRANSLATE_SEGMENTS: 'ltt/translate-segments',
   BATCH_RESULT: 'ltt/batch-result',
-  TRANSLATION_DONE: 'ltt/translation-done',
 
   // 設定頁 → Background（IIR-007）
   TEST_CONNECTION: 'ltt/test-connection',
