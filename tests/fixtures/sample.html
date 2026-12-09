@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sample Tech Blog</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 24px auto; line-height: 1.6; }
+    nav ul { display: flex; gap: 16px; list-style: none; padding: 0; }
+  </style>
+</head>
+<body>
+  <nav>
+    <ul>
+      <li><a href="/home">Home</a></li>
+      <li><a href="/articles">Articles</a></li>
+      <li><a href="/about">About us</a></li>
+    </ul>
+  </nav>
+
+  <h1>Getting Started with Browser Extensions</h1>
+  <p>Browser extensions let you <strong>customize</strong> the way you browse the web. In this article, we will build a simple extension step by step.</p>
+  <p>First, read the <a id="docs-link" href="https://developer.chrome.com/docs/extensions">official documentation</a> to understand the basic concepts.</p>
+  <p>Run <code>npm install</code> before you start, and keep the terminal open.</p>
+
+  <h2>Project structure</h2>
+  <ul>
+    <li>The manifest file describes your extension.</li>
+    <li>The service worker handles events in the background.</li>
+    <li>Content scripts run in the context of web pages.</li>
+  </ul>
+
+  <pre id="code-block">function hello() {
+  console.log("Hello world");
+}</pre>
+
+  <p>Leave a comment below: <button id="like" type="button">Like</button></p>
+  <textarea id="comment">Write your comment here</textarea>
+
+  <footer><p>Copyright 2026. All rights reserved.</p></footer>
+
+  <script>
+    document.getElementById('like').addEventListener('click', () => { window.likes = (window.likes || 0) + 1; });
+  </script>
+</body>
+</html>
