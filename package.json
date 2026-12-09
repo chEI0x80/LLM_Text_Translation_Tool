@@ -1,13 +1,14 @@
 {
   "name": "llm-text-translation-tool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "以 LLM 為翻譯核心、譯文直接覆蓋原文的 Chrome 擴充功能",
   "type": "module",
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "try-llm": "node scripts/try-llm.mjs"
+    "try-llm": "node scripts/try-llm.mjs",
+    "package": "node scripts/package.mjs"
   },
   "devDependencies": {
     "jsdom": "^31.0.1",

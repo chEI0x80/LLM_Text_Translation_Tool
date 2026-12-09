@@ -45,6 +45,46 @@
 
     <div id="result" class="result" hidden aria-live="polite"></div>
   </main>
+
+  <!-- 翻譯偏好：與 LLM 服務無關，變更後自動儲存 -->
+  <main id="preferences">
+    <h2>翻譯偏好 <small id="pref-saved" class="saved" hidden>已儲存</small></h2>
+    <label>
+      翻譯風格
+      <select id="style"></select>
+    </label>
+    <label class="check">
+      <input id="hover-original" type="checkbox">
+      滑鼠停在譯文上時顯示原文
+    </label>
+
+    <div class="glossary">
+      <div class="glossary-title">術語表 <small class="field-hint">翻譯時一律使用指定的譯詞（不分大小寫）</small></div>
+      <table>
+        <thead><tr><th>原文詞彙</th><th>指定譯詞</th><th></th></tr></thead>
+        <tbody id="glossary-rows"></tbody>
+      </table>
+      <button id="add-term" type="button">＋ 新增詞彙</button>
+    </div>
+  </main>
+
+  <main>
+    <h2>翻譯快取</h2>
+    <p class="hint">翻譯過的段落會保存在這台電腦，重複的內容不再送出請求。</p>
+    <div class="actions">
+      <span id="cache-info" class="cache-info">讀取中…</span>
+      <button id="clear-cache" type="button">清除快取</button>
+    </div>
+  </main>
+
+  <template id="term-row">
+    <tr>
+      <td><input class="term-source" placeholder="例如 service worker"></td>
+      <td><input class="term-target" placeholder="例如 服務工作執行緒"></td>
+      <td><button class="remove-term" type="button" title="刪除">×</button></td>
+    </tr>
+  </template>
   <script type="module" src="options.js"></script>
+  <script type="module" src="preferences.js"></script>
 </body>
 </html>

@@ -36,10 +36,22 @@
   <p>Leave a comment below: <button id="like" type="button">Like</button></p>
   <textarea id="comment">Write your comment here</textarea>
 
+  <section id="comments">
+    <h2>Comments</h2>
+    <button id="load-more" type="button">Load more comments</button>
+  </section>
+
   <footer><p>Copyright 2026. All rights reserved.</p></footer>
 
   <script>
     document.getElementById('like').addEventListener('click', () => { window.likes = (window.likes || 0) + 1; });
+    // 動態載入的內容（STR-004、FNR-012）
+    document.getElementById('load-more').addEventListener('click', () => {
+      const p = document.createElement('p');
+      p.className = 'loaded-comment';
+      p.textContent = 'This comment was loaded after the page had finished loading.';
+      document.getElementById('comments').append(p);
+    });
   </script>
 </body>
 </html>

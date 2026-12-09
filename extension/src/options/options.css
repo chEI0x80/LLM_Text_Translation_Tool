@@ -43,3 +43,18 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 .result { margin-top: 16px; padding: 10px 12px; border-radius: 6px; white-space: pre-line; }
 .result.ok { background: #e8f6ec; color: #1a7f37; }
 .result.fail { background: #fdecec; color: #b42318; }
+
+h2 { font-size: 17px; margin: 0 0 12px; }
+.saved { font-size: 13px; font-weight: normal; color: #1a7f37; margin-left: 8px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: normal; }
+label.check input { width: 16px; height: 16px; margin: 0; }
+
+.glossary-title { font-weight: bold; margin-bottom: 6px; }
+.glossary table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+.glossary th { text-align: left; font-weight: normal; color: #666; font-size: 13px; padding: 0 4px 4px; }
+.glossary td { padding: 3px 4px; }
+.glossary td:last-child { width: 32px; }
+.glossary input { width: 100%; box-sizing: border-box; }
+.remove-term { padding: 4px 9px; }
+.cache-info { align-self: center; color: #444; }
+main + main { margin-top: -24px; }

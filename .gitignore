@@ -16,3 +16,4 @@ CSMP_SRS_V1.0.doc
 
 # 測試輸出
 test-results/
+__pycache__/

@@ -8,6 +8,7 @@
 import { parseTranslationArray } from './response-parser.js';
 import { getLanguage } from '../shared/languages.js';
 import { isKeyAllowedFor } from '../shared/key-guard.js';
+import { getStyle, relevantTerms } from '../shared/preferences.js';
 
 export const DEFAULTS = {
   timeoutMs: 90_000,          // RLR-001
@@ -45,8 +46,13 @@ async function rateLimitError(res) {
   });
 }
 
-/** 組合翻譯提示詞 */
-export function buildMessages(texts, { targetLang, pageTitle } = {}) {
+/**
+ * 組合翻譯提示詞。
+ * @param {object} context
+ * @param {string} [context.style]  翻譯風格 id（FNR-016）
+ * @param {{source: string, target: string}[]} [context.glossary]  術語表（FNR-015），只附上這批用得到的詞條
+ */
+export function buildMessages(texts, { targetLang, pageTitle, style, glossary } = {}) {
   const lang = getLanguage(targetLang).promptName;
   const rules = [
     `You are a professional web page translator. Translate every string in the user's JSON array into ${lang}.`,
@@ -56,6 +62,13 @@ export function buildMessages(texts, { targetLang, pageTitle } = {}) {
     '3. Keep URLs, code, numbers and names that should not be translated as they are.',
     `4. If a string is already in ${lang}, return it unchanged.`,
   ];
+  const stylePrompt = getStyle(style).prompt;
+  if (stylePrompt) rules.push(`5. ${stylePrompt}`);
+  const terms = relevantTerms(glossary, texts);
+  if (terms.length > 0) {
+    rules.push(`${rules.length - 1}. Always translate these terms exactly as specified (source => translation):`);
+    for (const t of terms) rules.push(`   ${t.source} => ${t.target}`);
+  }
   if (pageTitle) rules.push(`Context: the text comes from a web page titled "${pageTitle}".`);
   return [
     { role: 'system', content: rules.join('\n') },

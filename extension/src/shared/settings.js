@@ -11,6 +11,10 @@ export const DEFAULT_SETTINGS = {
   // 各服務分開保存的設定：{ [providerId]: { apiUrl, apiKey, model } }，切換服務時不會混用金鑰
   profiles: {},
   targetLang: 'zh-TW',
+  // 翻譯偏好（與服務無關）
+  style: 'general',          // FNR-016：general | formal | casual
+  glossary: [],              // FNR-015：[{ source, target }]
+  showOriginalOnHover: true, // FNR-013：滑鼠停在譯文上時顯示原文
 };
 
 export async function loadSettings() {

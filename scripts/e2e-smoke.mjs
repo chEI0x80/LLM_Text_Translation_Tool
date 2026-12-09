@@ -3,6 +3,7 @@
  * 用 .env 中的真實 LLM 伺服器翻譯 tests/fixtures/sample.html，再還原。
  *
  *   node scripts/e2e-smoke.mjs
+ *   E2E_SKIP_LONG=1 node scripts/e2e-smoke.mjs   # 略過 120 段長頁面（較快）
  *
  * 自動化測試無法點擊權限詢問視窗，所以會把擴充功能複製到暫存資料夾，
  * 並在 manifest 中直接加上測試用的 host_permissions。
@@ -68,6 +69,15 @@ try {
   });
 
   const call = (fn, arg) => sw.evaluate(fn, arg);
+  // 記錄 Background 送給 LLM 的文字，用來確認快取命中的段落不再送出
+  await call(() => {
+    const realFetch = globalThis.fetch;
+    globalThis.__lttSent = [];
+    globalThis.fetch = (url, init) => {
+      try { globalThis.__lttSent.push(JSON.parse(JSON.parse(init.body).messages[1].content)); } catch { /* /models */ }
+      return realFetch(url, init);
+    };
+  });
 
   /** 開啟網頁並模擬 Popup 的動作：注入 Content Script，回傳控制函式 */
   async function openAndInject(url) {
@@ -110,6 +120,9 @@ try {
     pre: document.getElementById('code-block').textContent,
     textarea: document.getElementById('comment').value,
     translatedCount: document.querySelectorAll('[data-ltt-state="translated"]').length,
+    // 譯文與原文相同的段落（LLM 沒有翻譯）不會寫入快取
+    untranslated: [...document.querySelectorAll('[data-ltt-state="translated"]')]
+      .map((el) => el.textContent.trim()).filter((t) => !/[一-鿿]/.test(t)),
   }));
   console.log(after);
   check(status.state === 'translated' && status.failed === 0, 'FNR-001 整頁翻譯完成且沒有失敗段落');
@@ -131,7 +144,69 @@ try {
   await page.click('#like');
   check(await page.evaluate(() => window.likes) === 1, 'RLR-004 還原後按鈕的事件仍有效');
 
+  // ---- 翻譯快取：再翻一次（FNR-011、PER-003） ----
+  // 上次譯文與原文相同的段落不會快取（可能是 LLM 沒有翻譯），會重新送出；其餘段落應直接使用快取
+  const sentBefore = await call(() => globalThis.__lttSent.length);
+  await send('ltt/translate-page', { targetLang: 'zh-TW' });
+  await page.waitForTimeout(500);
+  const halfSecond = await send('ltt/get-status');
+  const { status: cachedStatus } = await settle();
+  const sentAgain = (await call((n) => globalThis.__lttSent.slice(n), sentBefore)).flat()
+    .map((t) => t.replace(/<\/?\d+\/?>/g, '').trim());
+  console.log(`使用快取再次翻譯：0.5 秒時已顯示 ${halfSecond.done} / ${halfSecond.total} 段；重新送出的段落：`, sentAgain);
+  check(cachedStatus.state === 'translated' && cachedStatus.failed === 0
+    && sentAgain.length < cachedStatus.total && sentAgain.every((t) => after.untranslated.includes(t)),
+    `FNR-011 再次翻譯時使用快取，只重新送出上次未翻譯的段落（${sentAgain.length} 段）`);
+  check(halfSecond.done >= halfSecond.total - sentAgain.length,
+    `PER-003 快取命中的段落 0.5 秒內全部顯示（${halfSecond.done} 段）`);
+
+  // ---- 動態載入的內容（FNR-012、STR-004） ----
+  await page.click('#load-more');
+  await page.waitForTimeout(800); // 偵測新內容有 400 ms 的合併等待
+  await settle();
+  const loadedState = await page.evaluate(() => {
+    const p = document.querySelector('.loaded-comment');
+    return { state: p.getAttribute('data-ltt-state'), text: p.textContent };
+  });
+  console.log('動態載入的段落：', loadedState);
+  check(loadedState.state === 'translated' && /[一-鿿]/.test(loadedState.text), 'FNR-012 翻譯模式中動態載入的段落自動翻譯');
+
+  // ---- 滑鼠停留顯示原文（FNR-013） ----
+  await page.hover('h1');
+  await page.waitForTimeout(900);
+  const tip = await page.evaluate(() => {
+    const host = document.querySelector('[data-ltt-ui="original"]');
+    return host && host.style.display !== 'none' ? host.shadowRoot.textContent : null;
+  });
+  await page.screenshot({ path: join(outDir, 'hover-original.png') });
+  check(tip?.includes('Getting Started with Browser Extensions'), 'FNR-013 滑鼠停在譯文上時顯示原文');
+  await page.mouse.move(5, 990);
+
+  // ---- 選取文字翻譯（FNR-017）：右鍵選單無法自動點選，改由 Background 送出選單點選後的訊息 ----
+  await send('ltt/restore-page');
+  await page.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('ul li'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await send('ltt/show-selection', { targetLang: 'zh-TW', text: '' });
+  await page.waitForFunction(() => {
+    const c = document.querySelector('[data-ltt-ui="selection"]')?.shadowRoot.querySelector('.content');
+    return c && !c.classList.contains('loading');
+  }, null, { timeout: 120_000 });
+  const bubble = await page.evaluate(() => {
+    const c = document.querySelector('[data-ltt-ui="selection"]').shadowRoot.querySelector('.content');
+    return { kind: c.className, text: c.textContent };
+  });
+  console.log('選取文字翻譯：', bubble);
+  await page.screenshot({ path: join(outDir, 'selection.png') });
+  check(bubble.kind.includes('result') && /[一-鿿]/.test(bubble.text), 'FNR-017 選取文字後顯示翻譯結果');
+  await page.keyboard.press('Escape');
+  check(await page.evaluate(() => !document.querySelector('[data-ltt-ui="selection"]')), 'FNR-017 按 Esc 關閉翻譯結果');
+
   // ---- 長頁面：只翻譯畫面附近，捲動後再翻（FNR-010） ----
+  if (!process.env.E2E_SKIP_LONG) {
   const long = await openAndInject(longUrl);
   await long.send('ltt/translate-page', { targetLang: 'zh-TW' });
   const first = await long.settle();
@@ -147,6 +222,7 @@ try {
   check(await stateOf('p119') === 'translated', 'FNR-010 捲動到底部後最後一段已翻譯');
   check(second.status.failed === 0, 'FNR-010 捲動後翻譯沒有失敗段落');
   await long.page.screenshot({ path: join(outDir, 'long-bottom.png') });
+  }
 
   // 介面截圖
   const popup = await context.newPage();
@@ -204,6 +280,36 @@ try {
     'UIR-005 選自訂服務時顯示空白的 API URL 欄位');
   await options.click('#save');
   check((await result()).startsWith('請輸入 API URL'), 'UIR-005 沒填 API URL 時不能儲存');
+
+  // ---- 翻譯偏好（UIR-010、UIR-011）：變更後自動儲存 ----
+  const stored = (key) => sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
+  await options.selectOption('#style', 'formal');
+  await options.waitForTimeout(300);
+  check(await stored('style') === 'formal', 'UIR-011 選擇翻譯風格後自動儲存');
+  await options.selectOption('#style', 'general');
+  await options.click('#add-term');
+  await options.fill('#glossary-rows tr:last-child .term-source', 'browser extensions');
+  await options.fill('#glossary-rows tr:last-child .term-target', '瀏覽器外掛');
+  await options.waitForTimeout(800);
+  const glossary = await stored('glossary');
+  check(glossary?.length === 1 && glossary[0].target === '瀏覽器外掛', 'UIR-010 術語表新增詞彙後自動儲存');
+  await options.screenshot({ path: join(outDir, 'options-preferences.png'), fullPage: true });
+
+  // 術語表套用到翻譯（FNR-015）：含這個詞的段落快取鍵不同，會重新翻譯
+  await send('ltt/translate-page', { targetLang: 'zh-TW' });
+  await settle();
+  const h1WithGlossary = await page.evaluate(() => document.querySelector('h1').textContent);
+  console.log('套用術語表後的標題：', h1WithGlossary);
+  check(h1WithGlossary.includes('瀏覽器外掛'), 'FNR-015 翻譯時使用術語表指定的譯詞');
+
+  // 翻譯快取管理（IIR-006）
+  await options.reload();
+  await options.waitForTimeout(500);
+  const cacheText = await options.textContent('#cache-info');
+  await options.click('#clear-cache');
+  await options.waitForTimeout(300);
+  check(/已保存 [1-9]\d* 段譯文/.test(cacheText) && (await options.textContent('#cache-info')) === '已保存 0 段譯文',
+    `IIR-006 設定頁顯示快取筆數（${cacheText}）並可清除`);
 } finally {
   await context.close();
   server.close();

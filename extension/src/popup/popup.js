@@ -7,6 +7,7 @@
 import { MSG, PAGE_STATE } from '../shared/messages.js';
 import { LANGUAGES } from '../shared/languages.js';
 import { loadSettings, saveSettings, isConfigured } from '../shared/settings.js';
+import { injectContentScript } from '../shared/inject.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -38,24 +39,18 @@ if (!isConfigured(settings)) {
 ui.translate.addEventListener('click', async () => {
   showError(null);
   try {
-    await ensureInjected();
+    await injectContentScript(tab.id);
   } catch {
     showError('這個頁面無法翻譯（瀏覽器內建頁面或受保護的頁面）');
     return;
   }
-  render(await send({ type: MSG.TRANSLATE_PAGE, targetLang: ui.lang.value }));
+  const { showOriginalOnHover } = await loadSettings(); // 設定頁可能在 Popup 開著時被修改
+  render(await send({ type: MSG.TRANSLATE_PAGE, targetLang: ui.lang.value, showOriginalOnHover }));
 });
 
 ui.restore.addEventListener('click', async () => {
   render(await send({ type: MSG.RESTORE_PAGE }));
 });
-
-/** 注入 Content Script（使用者按下翻譯時才注入，SFR-003），並等待模組載入完成 */
-async function ensureInjected() {
-  const target = { tabId: tab.id };
-  await chrome.scripting.executeScript({ target, files: ['src/content/loader.js'] });
-  await chrome.scripting.executeScript({ target, func: () => globalThis.__lttReady });
-}
 
 async function send(msg) {
   try {

@@ -15,6 +15,15 @@ export const MSG = {
 
   // 設定頁 → Background（IIR-007）
   TEST_CONNECTION: 'ltt/test-connection',
+  // 設定頁 → Background：翻譯快取資訊與清除（IIR-006）
+  CACHE_INFO: 'ltt/cache-info',
+  CLEAR_CACHE: 'ltt/clear-cache',
+
+  // 右鍵選單翻譯選取文字（FNR-017）
+  // Background → Content Script：在選取處顯示翻譯結果
+  SHOW_SELECTION: 'ltt/show-selection',
+  // Content Script → Background：翻譯一段文字，回傳 { ok, text } 或 { ok: false, error }
+  TRANSLATE_TEXT: 'ltt/translate-text',
 };
 
 export const PORT_NAME = 'ltt-translate';

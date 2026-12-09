@@ -47,6 +47,13 @@ export class OriginalStore {
     this.marked.clear();
   }
 
+  /** 已翻譯區塊的原文（純文字、合併空白），供原文提示框使用（FNR-013） */
+  originalText(block) {
+    const nodes = this.originals.get(block);
+    if (!nodes) return null;
+    return nodes.map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim();
+  }
+
   get translatedCount() {
     return this.originals.size;
   }

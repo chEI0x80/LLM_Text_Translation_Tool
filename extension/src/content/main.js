@@ -4,12 +4,17 @@
  * 接收 Popup 指令（IIR-001、IIR-002）。翻譯模式開啟後，頁面監聽器會在段落接近畫面時
  * 交給這裡（FNR-010），經由 port 送給 Background 翻譯（IIR-003），
  * 收到譯文（IIR-004）後覆蓋原文。
+ * 翻譯模式中也會翻譯動態新增的內容（FNR-012），並在滑鼠停留時顯示原文（FNR-013）。
+ * 另外負責顯示右鍵選單的選取文字翻譯（FNR-017）。
  */
 import { MSG, PORT_NAME, PAGE_STATE } from '../shared/messages.js';
 import { collectBlocks, toSegment } from './extractor.js';
 import { renderTranslation } from './renderer.js';
 import { OriginalStore, BLOCK_STATE } from './original-store.js';
-import { ViewportQueue } from './page-monitor.js';
+import { ViewportQueue, DomWatcher } from './page-monitor.js';
+import { HoverOriginal } from './hover-original.js';
+import { showSelectionTranslation } from './selection-bubble.js';
+import { isOverlayNode } from './overlay.js';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -17,6 +22,10 @@ const store = new OriginalStore();
 let active = false;       // 是否處於翻譯模式
 let targetLang = null;
 let monitor = null;
+let watcher = null;
+let hover = null;
+/** 已交給頁面監聽器的段落，避免動態內容偵測時重複加入 */
+let seen = new WeakSet();
 let port = null;
 let keepAlive = null;
 let nextId = 0;
@@ -30,12 +39,15 @@ injectStyle();
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg?.type) {
     case MSG.TRANSLATE_PAGE:
-      translatePage(msg.targetLang);
+      translatePage(msg.targetLang, msg);
       break;
     case MSG.RESTORE_PAGE:
       restorePage();
       break;
     case MSG.GET_STATUS:
+      break;
+    case MSG.SHOW_SELECTION:
+      showSelectionTranslation(msg);
       break;
     default:
       return false;
@@ -51,7 +63,7 @@ function getStatus() {
 }
 
 /** FNR-001：開啟整頁翻譯模式 */
-function translatePage(lang) {
+function translatePage(lang, { showOriginalOnHover = true } = {}) {
   if (active) {
     if (lang === targetLang) return;
     restorePage(); // 換語言重翻
@@ -66,7 +78,33 @@ function translatePage(lang) {
   targetLang = lang;
   counts = { total: blocks.length, done: 0, failed: 0 };
   monitor = new ViewportQueue(requestTranslation);
+  watchBlocks(blocks);
+  watcher = new DomWatcher(onDomChange, isOwnNode);
+  watcher.observe(document.body);
+  if (showOriginalOnHover) {
+    hover = new HoverOriginal((block) => store.originalText(block));
+    hover.enable();
+  }
+}
+
+function watchBlocks(blocks) {
+  for (const b of blocks) seen.add(b);
   monitor.observe(blocks);
+}
+
+/** FNR-012：頁面新增內容後，找出新的段落交給頁面監聽器 */
+function onDomChange() {
+  if (!active) return;
+  const blocks = collectBlocks(document.body).filter((b) => !seen.has(b));
+  if (blocks.length === 0) return;
+  counts.total += blocks.length;
+  watchBlocks(blocks);
+}
+
+/** 本系統自己造成的 DOM 變動：覆蓋譯文（在已標記的區塊內）與浮動元件 */
+function isOwnNode(node) {
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  return Boolean(el?.closest('[data-ltt-state]')) || isOverlayNode(node);
 }
 
 /** 頁面監聽器送來的段落：轉成佔位符文字後送給 Background */
@@ -145,6 +183,11 @@ function restorePage() {
   active = false;
   monitor?.disconnect();
   monitor = null;
+  watcher?.disconnect();
+  watcher = null;
+  hover?.disable();
+  hover = null;
+  seen = new WeakSet();
   if (port) {
     const p = port;
     port = null;

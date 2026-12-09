@@ -1,0 +1,156 @@
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { MSG, PORT_NAME } from '../extension/src/shared/messages.js';
+
+/** 模擬 Background 用到的 chrome API，記下註冊的事件處理函式 */
+function fakeChrome(settings) {
+  const listeners = {};
+  const on = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
+  const data = { ...settings };
+  return {
+    listeners,
+    data,
+    runtime: { onConnect: on('connect'), onMessage: on('message'), onInstalled: on('installed') },
+    contextMenus: { onClicked: on('menu'), create: vi.fn(), removeAll: vi.fn(async () => {}) },
+    scripting: { executeScript: vi.fn(async () => []) },
+    tabs: { sendMessage: vi.fn(async () => {}) },
+    storage: {
+      local: {
+        get: vi.fn(async (keys) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          return Object.fromEntries(list.filter((k) => k in data).map((k) => [k, data[k]]));
+        }),
+        set: vi.fn(async (obj) => Object.assign(data, obj)),
+        remove: vi.fn(async (k) => { delete data[k]; }),
+      },
+    },
+  };
+}
+
+/** 模擬 LLM：把每段文字加上「譯:」前綴 */
+const llmFetch = vi.fn(async (_url, init) => {
+  const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+  const content = JSON.stringify(texts.map((t) => `譯:${t}`));
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+});
+
+/** 模擬 Content Script 的 port，收集 Background 回傳的訊息 */
+function connectPort(chromeMock) {
+  const received = [];
+  const port = {
+    name: PORT_NAME,
+    onDisconnect: { addListener: () => {} },
+    onMessage: { addListener: (fn) => { port.deliver = fn; } },
+    postMessage: (m) => received.push(m),
+  };
+  chromeMock.listeners.connect(port);
+  return { port, received };
+}
+
+const until = async (check) => {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+};
+
+describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻譯（FNR-017）', () => {
+  let chromeMock;
+  beforeAll(async () => {
+    chromeMock = fakeChrome({ provider: 'selfHosted', apiUrl: 'http://llm.test/v1', model: 'm', apiKey: '' });
+    vi.stubGlobal('chrome', chromeMock);
+    vi.stubGlobal('fetch', llmFetch);
+    await import('../extension/src/background/service-worker.js');
+  });
+  beforeEach(() => { llmFetch.mockClear(); });
+  const llmCalls = () => llmFetch.mock.calls;
+  afterAll(() => vi.unstubAllGlobals());
+
+  const translate = async (texts) => {
+    const { port, received } = connectPort(chromeMock);
+    port.deliver({
+      type: MSG.TRANSLATE_SEGMENTS,
+      segments: texts.map((text, id) => ({ id, text })),
+      targetLang: 'zh-TW',
+      pageTitle: 'T',
+    });
+    await until(() => received.flatMap((m) => m.results).length === texts.length);
+    return received;
+  };
+
+  it('第一次翻譯送出請求，第二次相同內容直接使用快取，不再送出請求', async () => {
+    const first = await translate(['Hello', 'World']);
+    expect(llmCalls()).toHaveLength(1);
+    expect(first.flatMap((m) => m.results)).toEqual([{ id: 0, text: '譯:Hello' }, { id: 1, text: '譯:World' }]);
+
+    llmFetch.mockClear();
+    const second = await translate(['Hello', 'World']);
+    expect(llmCalls()).toHaveLength(0);
+    expect(second).toHaveLength(1);
+    expect(second[0].cached).toBe(true);
+  });
+
+  it('部分命中時只送出沒有快取的段落', async () => {
+    const received = await translate(['Hello', 'New text']);
+    expect(llmCalls()).toHaveLength(1);
+    const sent = JSON.parse(JSON.parse(llmCalls()[0][1].body).messages[1].content);
+    expect(sent).toEqual(['New text']);
+    expect(received.flatMap((m) => m.results)).toHaveLength(2);
+  });
+
+  it('換翻譯風格後重新翻譯', async () => {
+    chromeMock.data.style = 'formal';
+    await translate(['Hello']);
+    expect(llmCalls()).toHaveLength(1);
+    chromeMock.data.style = 'general';
+  });
+
+  it('選取文字翻譯：回傳譯文，第二次使用快取', async () => {
+    const ask = (msg) => new Promise((resolve) => chromeMock.listeners.message(msg, {}, resolve));
+    expect(await ask({ type: MSG.TRANSLATE_TEXT, text: ' Selected text ', targetLang: 'ja' }))
+      .toEqual({ ok: true, text: '譯:Selected text' });
+    expect(await ask({ type: MSG.TRANSLATE_TEXT, text: 'Selected text', targetLang: 'ja' }))
+      .toMatchObject({ ok: true, cached: true });
+    expect(llmCalls()).toHaveLength(1);
+    expect(await ask({ type: MSG.TRANSLATE_TEXT, text: '   ' })).toMatchObject({ ok: false });
+    expect(await ask({ type: MSG.TRANSLATE_TEXT, text: 'x'.repeat(4001) })).toMatchObject({ ok: false });
+  });
+
+  it('快取資訊與清除', async () => {
+    const ask = (msg) => new Promise((resolve) => chromeMock.listeners.message(msg, {}, resolve));
+    expect((await ask({ type: MSG.CACHE_INFO })).entries).toBeGreaterThan(0);
+    expect(await ask({ type: MSG.CLEAR_CACHE })).toEqual({ entries: 0 });
+    expect((await ask({ type: MSG.CACHE_INFO })).entries).toBe(0);
+  });
+
+  it('安裝時建立右鍵選單「用 LLM 翻譯選取的文字」', async () => {
+    await chromeMock.listeners.installed();
+    expect(chromeMock.contextMenus.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ltt-translate-selection', contexts: ['selection'] }));
+  });
+
+  it('點選右鍵選單：注入 Content Script，並請它在選取處顯示翻譯', async () => {
+    await chromeMock.listeners.menu({ menuItemId: 'ltt-translate-selection', selectionText: 'Hi', frameId: 0 }, { id: 7 });
+    expect(chromeMock.scripting.executeScript).toHaveBeenCalled();
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
+      7, expect.objectContaining({ type: MSG.SHOW_SELECTION, text: 'Hi' }), { frameId: 0 });
+  });
+});
+
+describe('快取讀寫失敗時照常翻譯（RLR-001）', () => {
+  it('chrome.storage 讀寫翻譯快取失敗時，視為沒有快取', async () => {
+    vi.resetModules();
+    const chromeMock = fakeChrome({ provider: 'selfHosted', apiUrl: 'http://llm.test/v1', model: 'm', apiKey: '' });
+    const realGet = chromeMock.storage.local.get;
+    chromeMock.storage.local.get = vi.fn(async (keys) => {
+      if (keys === 'translationCache') throw new Error('storage broken');
+      return realGet(keys);
+    });
+    chromeMock.storage.local.set = vi.fn(async () => { throw new Error('quota exceeded'); });
+    vi.stubGlobal('chrome', chromeMock);
+    vi.stubGlobal('fetch', llmFetch);
+    await import('../extension/src/background/service-worker.js');
+
+    const { port, received } = connectPort(chromeMock);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 1, text: 'Hello' }], targetLang: 'zh-TW' });
+    await until(() => received.length > 0);
+    expect(received[0].results).toEqual([{ id: 1, text: '譯:Hello' }]);
+    vi.unstubAllGlobals();
+  });
+});
