@@ -18,7 +18,8 @@ h1 { font-size: 20px; margin: 0 0 6px; }
 .hint { color: #666; margin: 0 0 20px; }
 
 label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; font-weight: bold; }
-input { font: inherit; font-weight: normal; padding: 7px 9px; border: 1px solid #bbb; border-radius: 6px; }
+input, select { font: inherit; font-weight: normal; padding: 7px 9px; border: 1px solid #bbb; border-radius: 6px; }
+.field-hint { font-weight: normal; color: #666; }
 .row { display: flex; gap: 6px; }
 .row input { flex: 1; }
 
@@ -35,6 +36,6 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 
 .actions { display: flex; gap: 10px; margin-top: 6px; }
 
-.result { margin-top: 16px; padding: 10px 12px; border-radius: 6px; }
+.result { margin-top: 16px; padding: 10px 12px; border-radius: 6px; white-space: pre-line; }
 .result.ok { background: #e8f6ec; color: #1a7f37; }
 .result.fail { background: #fdecec; color: #b42318; }

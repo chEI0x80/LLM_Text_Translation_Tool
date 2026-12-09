@@ -12,15 +12,20 @@
 
     <form id="form">
       <label>
+        LLM 服務
+        <select id="provider"></select>
+      </label>
+      <label>
         API URL
         <input id="api-url" type="url" placeholder="http://伺服器位址:埠號/v1" required>
       </label>
       <label>
         API Key
         <span class="row">
-          <input id="api-key" type="password" autocomplete="off" placeholder="沒有金鑰可留空">
+          <input id="api-key" type="password" autocomplete="off">
           <button id="toggle-key" type="button">顯示</button>
         </span>
+        <small id="key-hint" class="field-hint"></small>
       </label>
       <label>
         模型名稱
