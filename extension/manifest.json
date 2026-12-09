@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "LLM 網頁翻譯工具",
+  "version": "0.1.0",
+  "description": "以大型語言模型翻譯網頁，譯文直接覆蓋原文。",
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "LLM 網頁翻譯"
+  },
+  "options_page": "src/options/options.html",
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "activeTab", "scripting"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/content/*.js", "src/shared/*.js"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

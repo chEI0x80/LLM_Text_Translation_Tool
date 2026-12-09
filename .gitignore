@@ -13,3 +13,6 @@ Thumbs.db
 
 # 老師提供之課程範例文件（不上傳）
 CSMP_SRS_V1.0.doc
+
+# 測試輸出
+test-results/
