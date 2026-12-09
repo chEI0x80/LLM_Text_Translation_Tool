@@ -8,14 +8,40 @@
 import { parseTranslationArray } from './response-parser.js';
 import { getLanguage } from '../shared/languages.js';
 
-export const DEFAULTS = { timeoutMs: 90_000, retries: 2 }; // RLR-001、RLR-003
+export const DEFAULTS = {
+  timeoutMs: 90_000,          // RLR-001
+  retries: 2,                 // RLR-003：格式錯誤、連線失敗時的重試次數
+  rateLimitWaits: 3,          // 被限制請求次數（HTTP 429）時，最多等待幾次
+  maxRateLimitWaitMs: 65_000, // 需要等更久（例如每日額度用完）就直接回報錯誤
+};
 
 export class LlmError extends Error {
-  constructor(message, { retryable = true } = {}) {
+  constructor(message, { retryable = true, retryAfterMs = null } = {}) {
     super(message);
     this.name = 'LlmError';
     this.retryable = retryable;
+    /** 伺服器要求等待的時間（HTTP 429）；null 表示不是請求次數限制 */
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 解析 HTTP 429 回應：依 Retry-After 標頭或錯誤訊息中的「retry in 35.4s」決定等待時間。
+ * Gemini 的每日額度用完時（quotaId 含 PerDay）等待也沒用，直接回報。
+ */
+async function rateLimitError(res) {
+  const body = await res.text().catch(() => '');
+  if (/PerDay/i.test(body)) {
+    return new LlmError('已達 LLM 服務今日的用量上限，請明天再試或更換服務', { retryable: false });
+  }
+  const header = Number(res.headers.get('retry-after'));
+  const match = body.match(/retry in ([\d.]+)\s*s/i);
+  const seconds = header > 0 ? header : match ? Number(match[1]) : 10;
+  return new LlmError('LLM 服務請求次數超過限制，請稍後再試', {
+    retryAfterMs: Math.ceil(seconds * 1000) + 500,
+  });
 }
 
 /** 組合翻譯提示詞 */
@@ -58,6 +84,7 @@ async function request(settings, path, init, timeoutMs) {
   if (res.status === 401 || res.status === 403) {
     throw new LlmError('API Key 錯誤或沒有權限', { retryable: false });
   }
+  if (res.status === 429) throw await rateLimitError(res);
   if (res.status === 404) {
     throw new LlmError('找不到 API 端點，請確認 API URL（通常以 /v1 結尾）', { retryable: false });
   }
@@ -76,20 +103,30 @@ async function request(settings, path, init, timeoutMs) {
  * @returns {Promise<string[]>} 與 texts 一一對應的譯文
  */
 export async function translateTexts(settings, texts, context = {}, options = {}) {
-  const { timeoutMs, retries } = { ...DEFAULTS, ...options };
+  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs } = { ...DEFAULTS, ...options };
   const body = JSON.stringify({
     model: settings.model,
     temperature: 0.2,
     messages: buildMessages(texts, context),
   });
   let lastError;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  let attempts = 0;
+  let waits = 0;
+  while (attempts <= retries) {
     try {
       const data = await request(settings, '/chat/completions', { method: 'POST', body }, timeoutMs);
       return parseTranslationArray(data?.choices?.[0]?.message?.content, texts.length);
     } catch (e) {
       lastError = e;
       if (e instanceof LlmError && !e.retryable) break;
+      if (e instanceof LlmError && e.retryAfterMs !== null) {
+        // 請求次數限制：照伺服器指定的時間等待後再送，不計入一般重試次數
+        if (waits >= rateLimitWaits || e.retryAfterMs > maxRateLimitWaitMs) break;
+        waits++;
+        await sleep(e.retryAfterMs);
+        continue;
+      }
+      attempts++;
     }
   }
   throw lastError;

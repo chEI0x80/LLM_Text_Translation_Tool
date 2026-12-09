@@ -2,13 +2,17 @@
  * BGS 1.3 Background Service Worker
  *
  * - 接收 Content Script 的段落（IIR-003），分批翻譯後逐批回傳（IIR-004）。
+ *   Content Script 會隨捲動多次送出段落，所有請求共用同一個同時執行上限。
  * - 處理設定頁的連線測試（IIR-007）。
  * 所有對外網路請求都只從這裡發出（DIC-004）。
  */
 import { MSG, PORT_NAME } from '../shared/messages.js';
 import { loadSettings, isConfigured } from '../shared/settings.js';
-import { makeBatches, runWithConcurrency, MAX_CONCURRENCY } from './scheduler.js';
+import { getProvider } from '../shared/providers.js';
+import { makeBatches, createLimiter, MAX_CONCURRENCY } from './scheduler.js';
 import { translateTexts, listModels } from './llm-client.js';
+
+const limit = createLimiter(MAX_CONCURRENCY);
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== PORT_NAME) return;
@@ -16,12 +20,12 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => { alive = false; });
   port.onMessage.addListener((msg) => {
     if (msg.type === MSG.TRANSLATE_SEGMENTS) {
-      handleTranslate(port, msg, () => alive);
+      handleSegments(port, msg, () => alive);
     }
   });
 });
 
-async function handleTranslate(port, { segments, targetLang, pageTitle }, isAlive) {
+async function handleSegments(port, { segments, targetLang, pageTitle }, isAlive) {
   const send = (msg) => { if (isAlive()) port.postMessage(msg); };
   const settings = await loadSettings();
 
@@ -30,12 +34,12 @@ async function handleTranslate(port, { segments, targetLang, pageTitle }, isAliv
       type: MSG.BATCH_RESULT,
       results: segments.map((s) => ({ id: s.id, error: '尚未設定 LLM 服務，請到設定頁設定' })),
     });
-    send({ type: MSG.TRANSLATION_DONE });
     return;
   }
 
+  const batches = makeBatches(segments, getProvider(settings).batch);
   // RLR-002：每一批獨立處理，某一批失敗不影響其他批
-  await runWithConcurrency(makeBatches(segments), MAX_CONCURRENCY, async (batch) => {
+  await Promise.all(batches.map((batch) => limit(async () => {
     if (!isAlive()) return; // 使用者已還原或關閉分頁
     let results;
     try {
@@ -45,8 +49,7 @@ async function handleTranslate(port, { segments, targetLang, pageTitle }, isAliv
       results = batch.map((s) => ({ id: s.id, error: e.message }));
     }
     send({ type: MSG.BATCH_RESULT, results });
-  });
-  send({ type: MSG.TRANSLATION_DONE });
+  })));
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

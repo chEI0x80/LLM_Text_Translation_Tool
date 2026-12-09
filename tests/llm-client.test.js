@@ -19,6 +19,12 @@ describe('buildMessages', () => {
     expect(system.content).toContain('"Docs"');
     expect(JSON.parse(user.content)).toEqual(['Hello', 'World']);
   });
+
+  it('翻成繁體中文時要求使用台灣用語', () => {
+    const [system] = buildMessages(['Mitochondria'], { targetLang: 'zh-TW' });
+    expect(system.content).toContain('Taiwan');
+    expect(system.content).toContain('粒線體');
+  });
 });
 
 describe('translateTexts（EIR-001、FNR-008、RLR-003）', () => {
@@ -67,6 +73,46 @@ describe('translateTexts（EIR-001、FNR-008、RLR-003）', () => {
 
     await expect(translateTexts(settings, ['A'], {}, { timeoutMs: 20, retries: 0 }))
       .rejects.toThrow('未回應');
+  });
+
+  it('被限制請求次數（429）時，依錯誤訊息指定的秒數等待後重試，不計入一般重試次數', async () => {
+    const limited = () => new Response(
+      '{"error":{"code":429,"message":"Quota exceeded ... Please retry in 0.01s."}}', { status: 429 });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(chatReply('["好"]'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    // retries: 0 仍能成功，代表等待重試不佔用一般重試次數
+    expect(await translateTexts(settings, ['A'], {}, { retries: 0 })).toEqual(['好']);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('429 等待次數用完後回報請求次數限制的錯誤', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('retry in 0.01s', { status: 429 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(translateTexts(settings, ['A'], {}, { rateLimitWaits: 2 })).rejects.toThrow('請求次數超過限制');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('每日額度用完（PerDay）時不等待，直接回報', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      '{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","message":"retry in 3600s"}', { status: 429 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(translateTexts(settings, ['A'])).rejects.toThrow('今日的用量上限');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('要求等待的時間過長時不等待，直接回報', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('', { status: 429, headers: { 'Retry-After': '600' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(translateTexts(settings, ['A'])).rejects.toThrow('請求次數超過限制');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('無法連線時丟出 LlmError', async () => {

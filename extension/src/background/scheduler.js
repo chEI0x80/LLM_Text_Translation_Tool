@@ -1,11 +1,10 @@
 /**
  * BGS 1.3.1 翻譯排程器
  *
- * FNR-007：把段落合併成批次，每批不超過段落數與字元數上限。
+ * FNR-007：把段落合併成批次，每批不超過段落數與字元數上限（上限依服務而定，見 shared/providers.js）。
  * PER-004：同時進行的 LLM 請求數有上限。
  */
 
-// 實測本地 LLM：10 段約 38 秒；3 批同時送出比單一大批次快，所以採小批次並行
 export const DEFAULT_BATCH = { maxSegments: 8, maxChars: 1200 };
 export const MAX_CONCURRENCY = 3;
 
@@ -31,14 +30,28 @@ export function makeBatches(segments, { maxSegments, maxChars } = DEFAULT_BATCH)
   return batches;
 }
 
-/** 以最多 limit 個同時執行的方式，依序處理 items */
-export async function runWithConcurrency(items, limit, worker) {
-  let next = 0;
-  const runner = async () => {
-    while (next < items.length) {
-      const index = next++;
-      await worker(items[index], index);
-    }
+/**
+ * 建立限制同時執行數的排程器。工作依送入順序（先進先出）執行，
+ * 所以畫面上先出現的段落會先翻譯。
+ * @returns {(task: () => Promise<any>) => Promise<any>}
+ */
+export function createLimiter(limit) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || queue.length === 0) return;
+    active++;
+    const { task, resolve, reject } = queue.shift();
+    Promise.resolve()
+      .then(task)
+      .then(resolve, reject)
+      .finally(() => {
+        active--;
+        next();
+      });
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runner));
+  return (task) => new Promise((resolve, reject) => {
+    queue.push({ task, resolve, reject });
+    next();
+  });
 }

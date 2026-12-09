@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeBatches, runWithConcurrency } from '../extension/src/background/scheduler.js';
+import { makeBatches, createLimiter } from '../extension/src/background/scheduler.js';
 
 const segs = (lengths) => lengths.map((len, id) => ({ id, text: 'x'.repeat(len) }));
 const ids = (batches) => batches.map((b) => b.map((s) => s.id));
@@ -25,19 +25,35 @@ describe('makeBatches（FNR-007）', () => {
   });
 });
 
-describe('runWithConcurrency（PER-004）', () => {
-  it('同時執行數不超過上限，且每個項目都處理到', async () => {
+describe('createLimiter（PER-004）', () => {
+  it('同時執行數不超過上限，且每個工作都執行到', async () => {
+    const limit = createLimiter(3);
     let running = 0;
     let peak = 0;
-    const done = [];
-    await runWithConcurrency([1, 2, 3, 4, 5, 6, 7], 3, async (item) => {
+    const results = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => limit(async () => {
       running++;
       peak = Math.max(peak, running);
       await new Promise((r) => setTimeout(r, 5));
-      done.push(item);
       running--;
-    });
+      return n * 10;
+    })));
     expect(peak).toBe(3);
-    expect(done.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(results).toEqual([10, 20, 30, 40, 50, 60, 70]);
+  });
+
+  it('依送入順序開始執行（先出現在畫面上的段落先翻譯）', async () => {
+    const limit = createLimiter(1);
+    const order = [];
+    await Promise.all(['a', 'b', 'c'].map((x) => limit(async () => { order.push(x); })));
+    expect(order).toEqual(['a', 'b', 'c']);
+  });
+
+  it('某個工作失敗不影響其他工作', async () => {
+    const limit = createLimiter(2);
+    const results = await Promise.allSettled([
+      limit(async () => { throw new Error('boom'); }),
+      limit(async () => 'ok'),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
   });
 });
