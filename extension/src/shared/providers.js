@@ -33,6 +33,7 @@ export const PROVIDERS = {
     requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
     batch: { maxSegments: 16, maxChars: 1200 }, // 短標題可多放幾個，長段落由字數上限控制
+    firstBatch: 4,  // 頁面的第一個請求只放 4 段：第一段譯文更早出現，之後的請求照常合併
     concurrency: 2, // 最多同時 2 個請求，且錯開送出（stagger）
     stagger: true,  // 前一個請求開始回傳譯文後才送下一個：第一段不變慢，換批時不必等伺服器讀提示詞
     stream: true,   // 每段譯文完成就顯示

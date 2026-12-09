@@ -40,7 +40,7 @@ const MAX_SELECTION_CHARS = 4000;
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== PORT_NAME) return;
   // 每個分頁一個連線，連線上有自己的待翻譯佇列
-  const session = { port, alive: true, pending: [], scheduled: false, chain: Promise.resolve() };
+  const session = { port, alive: true, pending: [], scheduled: false, started: false, chain: Promise.resolve() };
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // 頁面進入上一頁快取時會帶錯誤訊息，讀取後 Chrome 才不會記錄為未處理的錯誤
     session.alive = false; // 使用者已還原或關閉分頁：佇列中的段落不再翻譯
@@ -113,7 +113,12 @@ function pump(session) {
     session.scheduled = false;
     if (!session.alive || session.pending.length === 0) return;
     const { job } = session.pending[0];
-    const batch = takeBatch(session.pending, job.provider.batch, (s) => s.job.group === job.group);
+    // PER-001：頁面的第一個請求只放少數段落（firstBatch），提示詞短、第一段譯文更早出現
+    const limits = session.started || !job.provider.firstBatch
+      ? job.provider.batch
+      : { ...job.provider.batch, maxSegments: job.provider.firstBatch };
+    session.started = true;
+    const batch = takeBatch(session.pending, limits, (s) => s.job.group === job.group);
     pump(session); // 剩下的段落排入下一輪；等待期間新送來的段落也會一起取出
     await translateBatch(session, batch, job, ready);
   });

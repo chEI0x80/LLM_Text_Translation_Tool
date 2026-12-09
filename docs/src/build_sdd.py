@@ -61,6 +61,8 @@ table([
     ("D14", "自架伺服器使用串流回應，每段譯文完成即顯示", "整批完成才顯示時第一段要等 30 秒以上；串流後第一段約 5～7 秒，之後約每 3 秒一段，比閱讀一段的時間短，讀者幾乎不必等待", "PER-001"),
     ("D15", "送出節奏由 Content Script 控制：畫面優先、維持固定的等待段數、閱讀時預先翻譯下方內容",
      "實測伺服器連續翻譯 200 段速度穩定（每段 3.5～4.3 秒），體感變慢是因為第一個畫面翻完後伺服器閒置、快速捲動時捲過的段落排在前面；只有網頁端知道段落位置", "PER-001、FNR-010"),
+    ("D22", "自架伺服器每個頁面的第一個請求只放 4 段",
+     "第一批放 14 段時第一段譯文約 18 秒才出現；先送 4 段可提早讓讀者有內容可讀，之後的請求仍照常合併，整體速度不受影響", "PER-001"),
     ("D21", "自架伺服器錯開送出，最多同時 2 個請求",
      "同時送出會讓兩個請求一起讀提示詞，第一段譯文變慢；等前一個開始產生譯文才送下一個，兼顧第一段速度與整體速度", "PER-001、PER-004"),
     ("D17", "容器中散落的文字與行內元素也作為翻譯單位，需要時包進 <span>",
@@ -82,7 +84,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（15 個檔案、137 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（15 個檔案、138 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs、e2e-bfcache.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -195,7 +197,8 @@ para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快�
      "整批完成後再寫入快取並回傳尚未送出的段落。每一批獨立處理，某一批失敗只影響該批尚未顯示的段落（RLR-002）。")
 para("排隊合併（D16）：每個 port（分頁）有自己的待翻譯佇列。未命中快取的段落放入佇列後呼叫 pump()：每個分頁在排程器中"
      "最多只有一個等待中的工作，輪到時才以 takeBatch() 從佇列前端取出不超過批次上限、且翻譯條件（服務、模型、目標語言、"
-     "頁面標題、風格、術語表）相同的段落。請求進行中送來的零碎段落因此會併入下一個請求。port 中斷（還原或關閉分頁）時清空佇列。")
+     "頁面標題、風格、術語表）相同的段落。請求進行中送來的零碎段落因此會併入下一個請求。port 中斷（還原或關閉分頁）時清空佇列。"
+     "自架伺服器的第一個請求只取 4 段（firstBatch）：提示詞較短，第一段譯文較早出現，讀者馬上有內容可讀；之後的請求照批次上限合併（D22）。")
 para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 LLM 翻譯選取的文字」（只在有選取文字時出現）。"
      "點選後瀏覽器授予 activeTab 權限，Background 注入 Content Script 並送出 SHOW_SELECTION；"
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"

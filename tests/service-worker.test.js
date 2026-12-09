@@ -131,6 +131,14 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     ]);
   });
 
+  it('頁面的第一個請求只放 4 段，之後照批次上限合併（PER-001）', async () => {
+    const texts = Array.from({ length: 24 }, (_, i) => `First batch ${i}`);
+    const received = await translate(texts);
+    expect(received.flatMap((m) => m.results)).toHaveLength(24);
+    const sizes = llmCalls().map(([, init]) => JSON.parse(JSON.parse(init.body).messages[1].content).length);
+    expect(sizes).toEqual([4, 16, 4]);
+  });
+
   it('請求進行中陸續送來的零碎段落合併成下一個請求（FNR-007）', async () => {
     let release;
     llmFetch.mockImplementationOnce(async (url, init) => {
