@@ -15,11 +15,7 @@
         LLM 服務
         <select id="provider"></select>
       </label>
-      <label>
-        API URL
-        <input id="api-url" type="url" placeholder="http://伺服器位址:埠號/v1" required>
-      </label>
-      <label>
+      <label id="key-field">
         API Key
         <span class="row">
           <input id="api-key" type="password" autocomplete="off">
@@ -27,11 +23,19 @@
         </span>
         <small id="key-hint" class="field-hint"></small>
       </label>
-      <label>
-        模型名稱
-        <input id="model" list="model-list" placeholder="按「測試連線」可自動帶入">
-        <datalist id="model-list"></datalist>
-      </label>
+      <!-- 選 Gemini 時收合為「進階設定」；其他服務必須填寫，固定展開並移到 API Key 上方 -->
+      <details id="endpoint">
+        <summary>進階設定（API URL、模型名稱）</summary>
+        <label>
+          API URL
+          <input id="api-url" placeholder="http://伺服器位址:埠號/v1">
+        </label>
+        <label>
+          模型名稱
+          <input id="model" list="model-list" placeholder="按「測試連線」可自動帶入">
+          <datalist id="model-list"></datalist>
+        </label>
+      </details>
 
       <div class="actions">
         <button id="save" class="primary" type="submit">儲存</button>

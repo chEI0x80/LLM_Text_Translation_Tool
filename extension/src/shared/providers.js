@@ -12,6 +12,8 @@ export const PROVIDERS = {
     label: 'Google Gemini（建議）',
     apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.5-flash-lite',
+    fixedEndpoint: true, // 網址與模型固定，設定頁收進「進階設定」
+    requiresKey: true,
     keyHint: '在 Google AI Studio（aistudio.google.com）申請的 API Key',
     batch: { maxSegments: 25, maxChars: 4000 },
   },
@@ -20,6 +22,8 @@ export const PROVIDERS = {
     label: '自架 LLM 伺服器',
     apiUrl: '',
     model: '',
+    fixedEndpoint: false,
+    requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
     batch: { maxSegments: 8, maxChars: 1200 },
   },
@@ -28,7 +32,9 @@ export const PROVIDERS = {
     label: '自訂（OpenAI 相容 API）',
     apiUrl: '',
     model: '',
-    keyHint: '服務提供的 API Key',
+    fixedEndpoint: false,
+    requiresKey: false,
+    keyHint: '服務提供的 API Key（不需要時可留空）',
     batch: { maxSegments: 12, maxChars: 2000 },
   },
 };

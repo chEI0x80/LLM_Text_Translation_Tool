@@ -20,6 +20,10 @@ h1 { font-size: 20px; margin: 0 0 6px; }
 label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; font-weight: bold; }
 input, select { font: inherit; font-weight: normal; padding: 7px 9px; border: 1px solid #bbb; border-radius: 6px; }
 .field-hint { font-weight: normal; color: #666; }
+
+details { margin-bottom: 14px; }
+details summary { cursor: pointer; color: #2563eb; margin-bottom: 10px; }
+details.required > summary { display: none; } /* 自架、自訂服務：欄位必填，不可收合 */
 .row { display: flex; gap: 6px; }
 .row input { flex: 1; }
 

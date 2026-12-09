@@ -153,10 +153,29 @@ try {
   await popup.goto(`chrome-extension://${extId}/src/popup/popup.html`);
   await popup.waitForTimeout(500);
   await popup.screenshot({ path: join(outDir, 'popup.png') });
+  // ---- 設定頁（UIR-005） ----
   const options = await context.newPage();
   await options.goto(`chrome-extension://${extId}/src/options/options.html`);
   await options.waitForTimeout(500);
-  await options.screenshot({ path: join(outDir, 'options.png') });
+  const result = async () => (await options.textContent('#result')).trim();
+  const storedKey = () => sw.evaluate(async () => (await chrome.storage.local.get('apiKey')).apiKey);
+
+  check(!(await options.isVisible('#api-url')) && await options.isVisible('#api-key'),
+    'UIR-005 選 Gemini 時只顯示 API Key，API URL 收進進階設定');
+  await options.screenshot({ path: join(outDir, 'options-gemini.png') });
+
+  const savedKey = await storedKey();
+  await options.fill('#api-key', '');
+  await options.click('#save');
+  check(await result() === '請貼上 API Key' && await storedKey() === savedKey,
+    'UIR-005 Gemini 沒填 API Key 時不能儲存');
+
+  await options.selectOption('#provider', 'selfHosted');
+  check(await options.isVisible('#api-url') && await options.inputValue('#api-url') === '',
+    'UIR-005 選自架伺服器時顯示空白的 API URL 欄位');
+  await options.click('#save');
+  check((await result()).startsWith('請輸入 API URL'), 'UIR-005 自架伺服器沒填 API URL 時不能儲存');
+  await options.screenshot({ path: join(outDir, 'options-selfhosted.png') });
 } finally {
   await context.close();
   server.close();
