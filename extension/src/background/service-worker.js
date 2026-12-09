@@ -12,11 +12,19 @@ import { MSG, PORT_NAME } from '../shared/messages.js';
 import { loadSettings, isConfigured } from '../shared/settings.js';
 import { getProvider } from '../shared/providers.js';
 import { injectContentScript } from '../shared/inject.js';
-import { makeBatches, createLimiter, MAX_CONCURRENCY } from './scheduler.js';
+import { makeBatches, createLimiter } from './scheduler.js';
 import { translateTexts, listModels } from './llm-client.js';
 import { TranslationCache, cacheKey } from './cache.js';
 
-const limit = createLimiter(MAX_CONCURRENCY);
+/**
+ * PER-004：同時請求數依服務而定（見 shared/providers.js）。
+ * 同一個上限值共用一個排程器，所以多個分頁同時翻譯時也不會超過上限。
+ */
+const limiters = new Map();
+function limiterFor(concurrency) {
+  if (!limiters.has(concurrency)) limiters.set(concurrency, createLimiter(concurrency));
+  return limiters.get(concurrency);
+}
 const cache = new TranslationCache(chrome.storage.local);
 const NOT_CONFIGURED = '尚未設定 LLM 服務，請到設定頁設定';
 
@@ -63,19 +71,30 @@ async function handleSegments(port, { segments, targetLang, pageTitle }, isAlive
   });
   if (cached.length > 0) send({ type: MSG.BATCH_RESULT, results: cached, cached: true });
 
-  const batches = makeBatches(misses, getProvider(settings).batch);
+  const provider = getProvider(settings);
+  const batches = makeBatches(misses, provider.batch);
+  const limit = limiterFor(provider.concurrency);
   // RLR-002：每一批獨立處理，某一批失敗不影響其他批
   await Promise.all(batches.map((batch) => limit(async () => {
     if (!isAlive()) return; // 使用者已還原或關閉分頁
+    // PER-001：串流模式下每段譯文完成就先送回頁面，不等整批
+    const shown = new Map();
+    const onSegment = (i, text) => {
+      shown.set(i, text);
+      send({ type: MSG.BATCH_RESULT, results: [{ id: batch[i].id, text }] });
+    };
     let results;
     try {
-      const out = await translateTexts(settings, batch.map((s) => s.text), context);
-      results = batch.map((s, i) => ({ id: s.id, text: out[i] }));
-      writeCache(cacheablePairs(batch, out));
+      const out = await translateTexts(settings, batch.map((s) => s.text), context,
+        { stream: provider.stream, onSegment });
+      // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
+      const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
+      results = batch.map((s, i) => ({ id: s.id, text: final[i] })).filter((_, i) => !shown.has(i));
+      writeCache(cacheablePairs(batch, final));
     } catch (e) {
-      results = batch.map((s) => ({ id: s.id, error: e.message }));
+      results = batch.filter((_, i) => !shown.has(i)).map((s) => ({ id: s.id, error: e.message }));
     }
-    send({ type: MSG.BATCH_RESULT, results });
+    if (results.length > 0) send({ type: MSG.BATCH_RESULT, results });
   })));
 }
 
@@ -135,7 +154,7 @@ async function translateSelection({ text, targetLang }) {
   const [hit] = await readCache([key]);
   if (hit !== undefined) return { ok: true, text: hit, cached: true };
   try {
-    const [translated] = await limit(() => translateTexts(settings, [source], context));
+    const [translated] = await limiterFor(getProvider(settings).concurrency)(() => translateTexts(settings, [source], context));
     writeCache(cacheablePairs([{ key, text: source }], [translated]));
     return { ok: true, text: translated };
   } catch (e) {

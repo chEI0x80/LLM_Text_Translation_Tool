@@ -5,7 +5,7 @@
  * 不使用任何 chrome API，所以也能在 Node（scripts/try-llm.mjs）與單元測試中執行。
  * 提示詞集中在這個檔案管理（MTR-002）。
  */
-import { parseTranslationArray } from './response-parser.js';
+import { parseTranslationArray, ArrayStreamParser } from './response-parser.js';
 import { getLanguage } from '../shared/languages.js';
 import { isKeyAllowedFor } from '../shared/key-guard.js';
 import { getStyle, relevantTerms } from '../shared/preferences.js';
@@ -76,7 +76,11 @@ export function buildMessages(texts, { targetLang, pageTitle, style, glossary } 
   ];
 }
 
-async function request(settings, path, init, timeoutMs) {
+/**
+ * @param {(text: string) => void} [onContent]  有值時以串流方式讀取回應（stream: true），
+ *   每收到一段文字就呼叫一次；伺服器不支援串流、回傳一般 JSON 時照常處理。
+ */
+async function request(settings, path, init, timeoutMs, onContent) {
   // SFR-004：就算設定有誤，也絕不把 Google 金鑰送到其他伺服器
   if (!isKeyAllowedFor(settings.apiKey ?? '', settings.apiUrl)) {
     throw new LlmError('API Key 是 Google Gemini 的金鑰，不能送到其他伺服器，請到設定頁修正', { retryable: false });
@@ -107,6 +111,9 @@ async function request(settings, path, init, timeoutMs) {
     throw new LlmError('找不到 API 端點，請確認 API URL（通常以 /v1 結尾）', { retryable: false });
   }
   if (!res.ok) throw new LlmError(`LLM 伺服器錯誤（HTTP ${res.status}）`);
+  if (onContent && /event-stream/i.test(res.headers.get('content-type') ?? '')) {
+    return readEventStream(res, onContent, timeoutMs, controller);
+  }
   try {
     return await res.json();
   } catch {
@@ -115,24 +122,89 @@ async function request(settings, path, init, timeoutMs) {
 }
 
 /**
+ * 讀取 Server-Sent Events 格式的串流回應，組回與一般回應相同的格式。
+ * 超過 timeoutMs 沒有收到任何資料視為逾時（RLR-001）。
+ */
+async function readEventStream(res, onContent, timeoutMs, controller) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  const handleLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const data = trimmed.slice(5).trim();
+    if (data === '' || data === '[DONE]') return;
+    let piece;
+    try {
+      piece = JSON.parse(data)?.choices?.[0]?.delta?.content;
+    } catch {
+      throw new LlmError('LLM 伺服器回傳的串流格式錯誤');
+    }
+    if (typeof piece === 'string' && piece) {
+      content += piece;
+      onContent(piece);
+    }
+  };
+  let timer;
+  try {
+    for (;;) {
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch {
+        if (controller.signal.aborted) throw new LlmError(`LLM 伺服器超過 ${timeoutMs / 1000} 秒未回應`);
+        throw new LlmError('與 LLM 伺服器的連線中斷');
+      } finally {
+        clearTimeout(timer);
+      }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      lines.forEach(handleLine);
+    }
+    handleLine(buffer + decoder.decode());
+  } finally {
+    reader.releaseLock?.();
+  }
+  return { choices: [{ message: { content } }] };
+}
+
+/**
  * 翻譯一批文字，失敗時重試（FNR-008）。
  * @param {{apiUrl: string, apiKey: string, model: string}} settings
  * @param {string[]} texts
+ * @param {object} [options]
+ * @param {boolean} [options.stream]  使用串流回應，每段譯文完成就呼叫 onSegment（PER-001）
+ * @param {(index: number, text: string) => void} [options.onSegment]
+ *   每段只呼叫一次；重試時已回報的段落不再回報
  * @returns {Promise<string[]>} 與 texts 一一對應的譯文
  */
 export async function translateTexts(settings, texts, context = {}, options = {}) {
-  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs } = { ...DEFAULTS, ...options };
+  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs, stream, onSegment } = { ...DEFAULTS, ...options };
+  const streaming = Boolean(stream && onSegment);
   const body = JSON.stringify({
     model: settings.model,
     temperature: 0.2,
+    ...(streaming ? { stream: true } : {}),
     messages: buildMessages(texts, context),
   });
+  const reported = new Set();
+  const report = (index, text) => {
+    if (index >= texts.length || reported.has(index)) return;
+    reported.add(index);
+    onSegment(index, text);
+  };
   let lastError;
   let attempts = 0;
   let waits = 0;
   while (attempts <= retries) {
     try {
-      const data = await request(settings, '/chat/completions', { method: 'POST', body }, timeoutMs);
+      const parser = streaming ? new ArrayStreamParser(report) : null;
+      const data = await request(settings, '/chat/completions', { method: 'POST', body }, timeoutMs,
+        parser ? (piece) => parser.push(piece) : undefined);
       return parseTranslationArray(data?.choices?.[0]?.message?.content, texts.length);
     } catch (e) {
       lastError = e;

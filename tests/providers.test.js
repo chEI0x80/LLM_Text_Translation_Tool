@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { PROVIDERS, getProvider } from '../extension/src/shared/providers.js';
+import { MAX_CONCURRENCY } from '../extension/src/background/scheduler.js';
 
 describe('getProvider（EIR-004）', () => {
   it('依設定中的 provider 取得服務', () => {
@@ -21,5 +22,13 @@ describe('getProvider（EIR-004）', () => {
 
   it('Gemini 使用大批次以符合每分鐘請求數限制，自架伺服器使用小批次', () => {
     expect(PROVIDERS.gemini.batch.maxSegments).toBeGreaterThan(PROVIDERS.selfHosted.batch.maxSegments);
+  });
+
+  it('自架伺服器一次只送一個請求，等回覆後再送下一批；其他服務最多同時 3 個（PER-004）', () => {
+    expect(PROVIDERS.selfHosted.concurrency).toBe(1);
+    for (const p of Object.values(PROVIDERS)) {
+      expect(p.concurrency).toBeGreaterThanOrEqual(1);
+      expect(p.concurrency).toBeLessThanOrEqual(MAX_CONCURRENCY);
+    }
   });
 });

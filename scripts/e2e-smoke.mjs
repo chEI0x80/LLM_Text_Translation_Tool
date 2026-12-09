@@ -95,12 +95,30 @@ try {
       const t0 = Date.now();
       await page.waitForTimeout(500);
       let status = await send('ltt/get-status');
+      let first = status.done > 0 ? Date.now() : null; // PER-001：第一批譯文出現的時間
+      // 相鄰兩次有新譯文出現的最長間隔：代表讀者最久要等多久才看到下一段
+      let lastProgress = first;
+      let maxGap = 0;
+      let done = status.done;
       while (status.state === 'translating') {
         if (Date.now() - t0 > 300_000) throw new Error('翻譯超過 5 分鐘');
         await page.waitForTimeout(300);
         status = await send('ltt/get-status');
+        if (status.done > done) {
+          const now = Date.now();
+          if (first === null) first = now;
+          else maxGap = Math.max(maxGap, now - lastProgress);
+          lastProgress = now;
+          done = status.done;
+        }
       }
-      return { status, seconds: ((Date.now() - t0) / 1000).toFixed(1) };
+      const secs = (t) => ((t - t0) / 1000).toFixed(1);
+      return {
+        status,
+        seconds: secs(Date.now()),
+        firstSeconds: first === null ? null : secs(first),
+        maxGapSeconds: (maxGap / 1000).toFixed(1),
+      };
     };
     return { page, send, settle };
   }
@@ -109,8 +127,8 @@ try {
   const { page, send, settle } = await openAndInject(pageUrl);
   const originalBody = await page.evaluate(() => document.body.innerHTML);
   await send('ltt/translate-page', { targetLang: 'zh-TW' });
-  const { status, seconds } = await settle();
-  console.log(`測試頁翻譯完成：${seconds} 秒`, status);
+  const { status, seconds, firstSeconds, maxGapSeconds } = await settle();
+  console.log(`測試頁翻譯完成：${seconds} 秒（第一段譯文 ${firstSeconds} 秒，之後最長間隔 ${maxGapSeconds} 秒）`, status);
   await page.screenshot({ path: join(outDir, 'translated.png'), fullPage: true });
 
   const after = await page.evaluate(() => ({
@@ -211,7 +229,7 @@ try {
   await long.send('ltt/translate-page', { targetLang: 'zh-TW' });
   const first = await long.settle();
   const stateOf = (id) => long.page.evaluate((i) => document.getElementById(i).getAttribute('data-ltt-state'), id);
-  console.log(`長頁面第一個畫面：${first.seconds} 秒`, first.status);
+  console.log(`長頁面第一個畫面：${first.seconds} 秒（第一段譯文 ${first.firstSeconds} 秒，之後最長間隔 ${first.maxGapSeconds} 秒）`, first.status);
   check(first.status.state === 'translated' && first.status.failed === 0, 'FNR-010 畫面附近的段落翻譯完成且沒有失敗');
   check(await stateOf('p0') === 'translated', 'FNR-010 第一段已翻譯');
   check(await stateOf('p119') === null && first.status.done < first.status.total, 'FNR-010 遠離畫面的最後一段尚未翻譯');

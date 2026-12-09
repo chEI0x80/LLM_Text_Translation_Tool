@@ -7,7 +7,11 @@
  * 不同服務的速度與限制差很多，批次大小依服務調整：
  * - Gemini：回應快（8 段約 1.3 秒），但免費方案每分鐘只能送 15 個請求，
  *   所以每批放較多段落，減少請求次數（191 段 → 8 個請求，約 6 秒）。
- * - 自架伺服器：回應慢（10 段約 38 秒），但可同時處理多個請求，所以用小批次並行。
+ * - 自架伺服器：同時送多個請求會互相拖慢，第一批要等很久（同時 3 個×每批 8 段，
+ *   第一批 65.4 秒）。重點是讓使用者讀完一段時下一段已經翻好，所以：
+ *   1. 串流回應（stream）：每段譯文一完成就顯示，不等整批。實測 8 段一批，
+ *      第一段 7.7 秒，之後約每 3 秒一段，比讀一段譯文的時間短。
+ *   2. 一次只送一個請求（concurrency 1），等回覆後再送下一批，依閱讀順序翻譯。
  */
 export const PROVIDERS = {
   selfHosted: {
@@ -19,6 +23,8 @@ export const PROVIDERS = {
     requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
     batch: { maxSegments: 8, maxChars: 1200 },
+    concurrency: 1, // 等回覆後才送下一批
+    stream: true,   // 每段譯文完成就顯示
   },
   gemini: {
     id: 'gemini',
@@ -29,6 +35,8 @@ export const PROVIDERS = {
     requiresKey: true,
     keyHint: '在 Google AI Studio（aistudio.google.com）申請的 API Key',
     batch: { maxSegments: 25, maxChars: 4000 },
+    concurrency: 3,
+    stream: false, // 回應很快，整批回傳即可
   },
   custom: {
     id: 'custom',
@@ -39,6 +47,8 @@ export const PROVIDERS = {
     requiresKey: false,
     keyHint: '服務提供的 API Key（不需要時可留空）',
     batch: { maxSegments: 12, maxChars: 2000 },
+    concurrency: 3,
+    stream: false, // 不確定服務是否支援串流
   },
 };
 

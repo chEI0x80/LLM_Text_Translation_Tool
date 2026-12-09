@@ -94,6 +94,47 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     expect(received.flatMap((m) => m.results)).toHaveLength(2);
   });
 
+  it('自架伺服器：等上一批回覆後才送下一批（PER-004）', async () => {
+    let active = 0;
+    let peak = 0;
+    llmFetch.mockImplementation(async (url, init) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 10));
+      active--;
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(texts.map((t) => `譯:${t}`)) } }] }), { status: 200 });
+    });
+    try {
+      const texts = Array.from({ length: 20 }, (_, i) => `Sequential ${i}`);
+      const received = await translate(texts);
+      expect(llmCalls().length).toBeGreaterThan(1);
+      expect(peak).toBe(1);
+      expect(received.flatMap((m) => m.results)).toHaveLength(20);
+    } finally {
+      llmFetch.mockReset();
+      llmFetch.mockImplementation(async (_url, init) => {
+        const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(texts.map((t) => `譯:${t}`)) } }] }), { status: 200 });
+      });
+    }
+  });
+
+  it('自架伺服器使用串流：每段譯文完成就各自送回頁面（PER-001）', async () => {
+    llmFetch.mockImplementationOnce(async (_url, init) => {
+      expect(JSON.parse(init.body).stream).toBe(true);
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const content = JSON.stringify(texts.map((t) => `譯:${t}`));
+      const sse = [...content].map((ch) => `data: ${JSON.stringify({ choices: [{ delta: { content: ch } }] })}\n\n`).join('');
+      return new Response(`${sse}data: [DONE]\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const received = await translate(['Stream one', 'Stream two', 'Stream three']);
+    expect(received.map((m) => m.results.length)).toEqual([1, 1, 1]);
+    expect(received.flatMap((m) => m.results)).toEqual([
+      { id: 0, text: '譯:Stream one' }, { id: 1, text: '譯:Stream two' }, { id: 2, text: '譯:Stream three' },
+    ]);
+  });
+
   it('換翻譯風格後重新翻譯', async () => {
     chromeMock.data.style = 'formal';
     await translate(['Hello']);
