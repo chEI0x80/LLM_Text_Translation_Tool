@@ -221,6 +221,7 @@ def table(rows, widths, header=None, bold_first=True, size=11, status_col=None, 
 def figure(png, caption, width=16):
     p = doc.add_paragraph()
     p.alignment = CENTER
+    p.paragraph_format.keep_with_next = True  # 圖與圖說同頁
     p.add_run().add_picture(os.path.join(FIG_DIR, png), width=Cm(width))
     para(caption, indent=False, align=CENTER, size=11, after=6)
 

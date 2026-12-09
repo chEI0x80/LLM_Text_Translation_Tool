@@ -60,7 +60,7 @@ def line(pts, label=None, lx=None, ly=None, both=True):
 
 def architecture():
     s = ""
-    s += box(20, 20, 790, 600, "Google Chrome 瀏覽器（LTT 1.0.0 擴充功能）", fill="#fafafa", dash=True, size=16)
+    s += box(20, 20, 790, 730, "Google Chrome 瀏覽器（LTT 1.0.0 擴充功能）", fill="#fafafa", dash=True, size=16)
     # UI 1.1
     s += box(50, 60, 250, 180, "UI 1.1 使用者介面模組", fill="#fff")
     s += sub(70, 100, 210, 50, "UI 1.1.1 Popup 彈出視窗")
@@ -72,11 +72,13 @@ def architecture():
     s += sub(520, 230, 240, 50, "BGS 1.3.3 回應解析器", "#eef7ea")
     s += sub(520, 295, 240, 50, "BGS 1.3.4 翻譯快取", "#eef7ea")
     # CTS 1.2
-    s += box(50, 300, 300, 300, "CTS 1.2 Content Script 模組", fill="#fff")
+    s += box(50, 300, 300, 430, "CTS 1.2 Content Script 模組", fill="#fff")
     s += sub(70, 340, 260, 50, "CTS 1.2.1 文字擷取器", "#fdf3e6")
     s += sub(70, 405, 260, 50, "CTS 1.2.2 譯文渲染器", "#fdf3e6")
     s += sub(70, 470, 260, 50, "CTS 1.2.3 原文管理器", "#fdf3e6")
     s += sub(70, 535, 260, 50, "CTS 1.2.4 頁面監聽器", "#fdf3e6")
+    s += sub(70, 600, 260, 50, "CTS 1.2.5 原文提示", "#fdf3e6")
+    s += sub(70, 665, 260, 50, "CTS 1.2.6 選取文字翻譯", "#fdf3e6")
     # storage / DOM
     s += box(500, 440, 280, 70, None, fill="#f3f3f3")
     s += '<text x="640" y="470" font-size="14" text-anchor="middle" font-weight="bold">chrome.storage.local</text>'
@@ -97,7 +99,7 @@ def architecture():
     s += line([(700, 370), (700, 440)], "IIR-006", 708, 410)
     s += line([(350, 470), (410, 470)], "EIR-003", 354, 462)
     s += line([(780, 225), (905, 225)], "EIR-001 / 002", 818, 215)
-    shot("fig_arch", s, 1135, 640)
+    shot("fig_arch", s, 1135, 770)
 
 
 # ---------------- 循序圖 ----------------
@@ -245,12 +247,15 @@ sequence("fig_sd_translate", [PM, CM, MON, SW, LC, L], [
     (MON, CM, "onFlush(畫面附近的段落)，150ms 合併", "ret"),
     (CM, CM, "toSegment()、store.mark(pending)"),
     (CM, SW, "port  TRANSLATE_SEGMENTS {segments, targetLang}"),
-    (SW, SW, "makeBatches()，limit(≤3)"),
+    (SW, SW, "查詢翻譯快取 cache.getMany()"),
+    (SW, CM, "port  BATCH_RESULT（快取命中的段落）", "ret"),
+    (SW, SW, "未命中的段落 makeBatches()，limit(≤3)"),
     (SW, LC, "translateTexts(settings, texts)"),
     (LC, L, "POST /chat/completions"),
     (L, LC, "JSON 譯文陣列", "ret"),
     (LC, LC, "parseTranslationArray()，失敗重試"),
     (LC, SW, "譯文陣列 / LlmError", "ret"),
+    (SW, SW, "cache.setMany(譯文)"),
     (SW, CM, "port  BATCH_RESULT {results}", "ret"),
     (CM, CM, "renderTranslation()、store.replace()"),
     (PM, CM, "每 700ms  GET_STATUS"),
@@ -272,4 +277,20 @@ sequence("fig_sd_options", [U, OPT, PERM, ST, SW, L], [
     (L, SW, "模型列表", "ret"),
     (SW, OPT, "{ok, models} / {ok:false, error}", "ret"),
     (OPT, ST, "未填模型時自動帶入第一個"),
+])
+
+SB = "selection-bubble"
+sequence("fig_sd_selection", [U, SW, SB, LC, L], [
+    (U, SW, "右鍵選單「用 LLM 翻譯選取的文字」"),
+    (SW, SW, "injectContentScript(分頁, 框架)"),
+    (SW, SB, "tabs.sendMessage  SHOW_SELECTION {targetLang}"),
+    (SB, SB, "取得選取文字與位置，顯示「翻譯中…」"),
+    (SB, SW, "runtime.sendMessage  TRANSLATE_TEXT {text}"),
+    (SW, SW, "查詢翻譯快取（命中則直接回傳）"),
+    (SW, LC, "translateTexts(settings, [text])"),
+    (LC, L, "POST /chat/completions"),
+    (L, LC, "JSON 譯文陣列", "ret"),
+    (LC, SW, "譯文", "ret"),
+    (SW, SB, "{ok, text} / {ok:false, error}", "ret"),
+    (SB, U, "在選取處下方顯示譯文", "ret"),
 ])
