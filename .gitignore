@@ -1,0 +1,15 @@
+# 機密設定（API 金鑰等），切勿上傳
+.env
+.env.*
+
+# 相依套件與建置產物
+node_modules/
+dist/
+
+# 系統與編輯器檔案
+.DS_Store
+Thumbs.db
+.vscode/
+
+# 老師提供之課程範例文件（不上傳）
+CSMP_SRS_V1.0.doc
