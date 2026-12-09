@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>LLM 網頁翻譯</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>LLM 網頁翻譯</h1>
+    <button id="open-options" class="link" type="button" title="設定">設定</button>
+  </header>
+
+  <div id="setup-notice" class="notice" hidden>
+    尚未設定 LLM 服務。
+    <button id="setup-button" type="button">前往設定</button>
+  </div>
+
+  <label class="field">
+    目標語言
+    <select id="target-lang"></select>
+  </label>
+
+  <div class="actions">
+    <button id="translate" class="primary" type="button">翻譯此頁</button>
+    <button id="restore" type="button" disabled>顯示原文</button>
+  </div>
+
+  <div id="status" class="status" aria-live="polite">尚未翻譯</div>
+  <progress id="progress" max="1" value="0" hidden></progress>
+  <div id="error" class="error" hidden></div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

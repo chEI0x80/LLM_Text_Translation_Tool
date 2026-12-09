@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>LLM 網頁翻譯 – 設定</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>LLM 網頁翻譯 – 設定</h1>
+    <p class="hint">支援任何相容 OpenAI API 格式的 LLM 服務。API Key 只會儲存在這台電腦的瀏覽器中。</p>
+
+    <form id="form">
+      <label>
+        API URL
+        <input id="api-url" type="url" placeholder="http://伺服器位址:埠號/v1" required>
+      </label>
+      <label>
+        API Key
+        <span class="row">
+          <input id="api-key" type="password" autocomplete="off" placeholder="沒有金鑰可留空">
+          <button id="toggle-key" type="button">顯示</button>
+        </span>
+      </label>
+      <label>
+        模型名稱
+        <input id="model" list="model-list" placeholder="按「測試連線」可自動帶入">
+        <datalist id="model-list"></datalist>
+      </label>
+
+      <div class="actions">
+        <button id="save" class="primary" type="submit">儲存</button>
+        <button id="test" type="button">測試連線</button>
+      </div>
+    </form>
+
+    <div id="result" class="result" hidden aria-live="polite"></div>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
