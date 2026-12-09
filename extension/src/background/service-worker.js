@@ -12,7 +12,7 @@ import { MSG, PORT_NAME } from '../shared/messages.js';
 import { loadSettings, isConfigured } from '../shared/settings.js';
 import { getProvider } from '../shared/providers.js';
 import { injectContentScript } from '../shared/inject.js';
-import { makeBatches, createLimiter } from './scheduler.js';
+import { takeBatch, createLimiter } from './scheduler.js';
 import { translateTexts, listModels } from './llm-client.js';
 import { TranslationCache, cacheKey } from './cache.js';
 
@@ -34,22 +34,28 @@ const MAX_SELECTION_CHARS = 4000;
 // ---------------- 整頁翻譯 ----------------
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== PORT_NAME) return;
-  let alive = true;
-  port.onDisconnect.addListener(() => { alive = false; });
+  // 每個分頁一個連線，連線上有自己的待翻譯佇列
+  const session = { port, alive: true, pending: [], scheduled: false };
+  port.onDisconnect.addListener(() => {
+    session.alive = false; // 使用者已還原或關閉分頁：佇列中的段落不再翻譯
+    session.pending.length = 0;
+  });
   port.onMessage.addListener((msg) => {
-    if (msg.type === MSG.TRANSLATE_SEGMENTS) {
-      handleSegments(port, msg, () => alive);
-    }
+    if (msg.type === MSG.TRANSLATE_SEGMENTS) handleSegments(session, msg);
   });
 });
+
+function sendTo(session, msg) {
+  if (session.alive) session.port.postMessage(msg);
+}
 
 /** 提示詞與快取鍵共用的翻譯條件 */
 function translationContext(settings, targetLang, pageTitle) {
   return { targetLang, pageTitle, style: settings.style, glossary: settings.glossary };
 }
 
-async function handleSegments(port, { segments, targetLang, pageTitle }, isAlive) {
-  const send = (msg) => { if (isAlive()) port.postMessage(msg); };
+async function handleSegments(session, { segments, targetLang, pageTitle }) {
+  const send = (msg) => sendTo(session, msg);
   const settings = await loadSettings();
 
   if (!isConfigured(settings)) {
@@ -71,31 +77,60 @@ async function handleSegments(port, { segments, targetLang, pageTitle }, isAlive
   });
   if (cached.length > 0) send({ type: MSG.BATCH_RESULT, results: cached, cached: true });
 
-  const provider = getProvider(settings);
-  const batches = makeBatches(misses, provider.batch);
-  const limit = limiterFor(provider.concurrency);
-  // RLR-002：每一批獨立處理，某一批失敗不影響其他批
-  await Promise.all(batches.map((batch) => limit(async () => {
-    if (!isAlive()) return; // 使用者已還原或關閉分頁
-    // PER-001：串流模式下每段譯文完成就先送回頁面，不等整批
-    const shown = new Map();
-    const onSegment = (i, text) => {
-      shown.set(i, text);
-      send({ type: MSG.BATCH_RESULT, results: [{ id: batch[i].id, text }] });
-    };
-    let results;
-    try {
-      const out = await translateTexts(settings, batch.map((s) => s.text), context,
-        { stream: provider.stream, onSegment });
-      // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
-      const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
-      results = batch.map((s, i) => ({ id: s.id, text: final[i] })).filter((_, i) => !shown.has(i));
-      writeCache(cacheablePairs(batch, final));
-    } catch (e) {
-      results = batch.filter((_, i) => !shown.has(i)).map((s) => ({ id: s.id, error: e.message }));
-    }
-    if (results.length > 0) send({ type: MSG.BATCH_RESULT, results });
-  })));
+  if (misses.length === 0) return;
+  // 翻譯條件相同的段落才能合併在同一個請求
+  const job = {
+    settings,
+    context,
+    provider: getProvider(settings),
+    group: JSON.stringify([settings.apiUrl, settings.model, context]),
+  };
+  for (const s of misses) session.pending.push({ ...s, job });
+  pump(session);
+}
+
+/**
+ * FNR-007 排隊合併：捲動時頁面每 150 毫秒就可能送來一兩個段落（例如只有一個標題），
+ * 如果每次都各自送出請求，伺服器每次都要重新讀一遍提示詞，譯文會一個一個慢慢出現。
+ * 所以段落先放進分頁的佇列，等輪到這個分頁送出請求時，才把累積的段落一次取出
+ * （不超過該服務的批次上限）；請求進行中新送來的段落會併入下一個請求。
+ * 每個分頁同時最多只有一個請求在排隊，多個分頁會輪流送出。
+ */
+function pump(session) {
+  if (session.scheduled || session.pending.length === 0) return;
+  session.scheduled = true;
+  const { provider } = session.pending[0].job;
+  limiterFor(provider.concurrency)(async () => {
+    session.scheduled = false;
+    if (!session.alive || session.pending.length === 0) return;
+    const { job } = session.pending[0];
+    const batch = takeBatch(session.pending, job.provider.batch, (s) => s.job.group === job.group);
+    pump(session); // 剩下的段落排入下一輪；等待期間新送來的段落也會一起取出
+    await translateBatch(session, batch, job);
+  });
+}
+
+/** 翻譯一批段落並回傳結果；某一批失敗不影響其他批（RLR-002） */
+async function translateBatch(session, batch, { settings, context, provider }) {
+  const send = (msg) => sendTo(session, msg);
+  // PER-001：串流模式下每段譯文完成就先送回頁面，不等整批
+  const shown = new Map();
+  const onSegment = (i, text) => {
+    shown.set(i, text);
+    send({ type: MSG.BATCH_RESULT, results: [{ id: batch[i].id, text }] });
+  };
+  let results;
+  try {
+    const out = await translateTexts(settings, batch.map((s) => s.text), context,
+      { stream: provider.stream, onSegment });
+    // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
+    const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
+    results = batch.map((s, i) => ({ id: s.id, text: final[i] })).filter((_, i) => !shown.has(i));
+    writeCache(cacheablePairs(batch, final));
+  } catch (e) {
+    results = batch.filter((_, i) => !shown.has(i)).map((s) => ({ id: s.id, error: e.message }));
+  }
+  if (results.length > 0) send({ type: MSG.BATCH_RESULT, results });
 }
 
 /** 快取讀寫失敗時視為沒有快取，翻譯照常進行 */

@@ -12,7 +12,16 @@
  *   1. 串流回應（stream）：每段譯文一完成就顯示，不等整批。實測 8 段一批，
  *      第一段 7.7 秒，之後約每 3 秒一段，比讀一段譯文的時間短。
  *   2. 一次只送一個請求（concurrency 1），等回覆後再送下一批，依閱讀順序翻譯。
+ *   3. 捲動時陸續進入畫面的零碎段落先排隊，請求進行中累積的段落合併成下一個請求
+ *      （見 background/service-worker.js 的 pump()）。
  */
+/**
+ * 網頁端的送出節奏（Content Script 使用）：
+ * - inFlight：已送出、等待譯文的段落上限。比一批多一些，伺服器翻完一批時下一批已經在排隊。
+ * - readAheadScreens：畫面附近都送完後，預先翻譯畫面下方幾個畫面高度內的段落。
+ */
+export const DEFAULT_FLOW = { inFlight: 24, readAheadScreens: 2 };
+
 export const PROVIDERS = {
   selfHosted: {
     id: 'selfHosted',
@@ -22,9 +31,10 @@ export const PROVIDERS = {
     fixedEndpoint: false,
     requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
-    batch: { maxSegments: 8, maxChars: 1200 },
+    batch: { maxSegments: 16, maxChars: 1200 }, // 短標題可多放幾個，長段落由字數上限控制
     concurrency: 1, // 等回覆後才送下一批
     stream: true,   // 每段譯文完成就顯示
+    flow: { inFlight: 24, readAheadScreens: 3 }, // 讀者閱讀時伺服器繼續翻譯下方 3 個畫面
   },
   gemini: {
     id: 'gemini',
@@ -37,6 +47,7 @@ export const PROVIDERS = {
     batch: { maxSegments: 25, maxChars: 4000 },
     concurrency: 3,
     stream: false, // 回應很快，整批回傳即可
+    flow: { inFlight: 75, readAheadScreens: 1 }, // 3 個請求 × 25 段；預先翻譯較少以節省每分鐘請求數
   },
   custom: {
     id: 'custom',
@@ -49,6 +60,7 @@ export const PROVIDERS = {
     batch: { maxSegments: 12, maxChars: 2000 },
     concurrency: 3,
     stream: false, // 不確定服務是否支援串流
+    flow: { inFlight: 36, readAheadScreens: 2 },
   },
 };
 

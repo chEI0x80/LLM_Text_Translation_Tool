@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeBatches, createLimiter } from '../extension/src/background/scheduler.js';
+import { makeBatches, takeBatch, createLimiter } from '../extension/src/background/scheduler.js';
 
 const segs = (lengths) => lengths.map((len, id) => ({ id, text: 'x'.repeat(len) }));
 const ids = (batches) => batches.map((b) => b.map((s) => s.id));
@@ -22,6 +22,26 @@ describe('makeBatches（FNR-007）', () => {
 
   it('沒有段落時回傳空陣列', () => {
     expect(makeBatches([])).toEqual([]);
+  });
+});
+
+describe('takeBatch（FNR-007 排隊合併）', () => {
+  it('從佇列前端取出不超過上限的段落，其餘留在佇列', () => {
+    const queue = segs([30, 30, 30, 30]);
+    expect(takeBatch(queue, { maxSegments: 10, maxChars: 70 }).map((s) => s.id)).toEqual([0, 1]);
+    expect(queue.map((s) => s.id)).toEqual([2, 3]);
+  });
+
+  it('遇到翻譯條件不同的段落就停止', () => {
+    const queue = [{ text: 'a', g: 1 }, { text: 'b', g: 1 }, { text: 'c', g: 2 }, { text: 'd', g: 1 }];
+    expect(takeBatch(queue, { maxSegments: 10, maxChars: 100 }, (s) => s.g === 1).map((s) => s.text))
+      .toEqual(['a', 'b']);
+    expect(queue.map((s) => s.text)).toEqual(['c', 'd']);
+  });
+
+  it('單一段落超過字元上限時仍取出；佇列為空時回傳空陣列', () => {
+    expect(takeBatch(segs([500]), { maxSegments: 10, maxChars: 100 })).toHaveLength(1);
+    expect(takeBatch([])).toEqual([]);
   });
 });
 

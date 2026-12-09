@@ -27,18 +27,19 @@ function fakeChrome(settings) {
 }
 
 /** 模擬 LLM：把每段文字加上「譯:」前綴 */
-const llmFetch = vi.fn(async (_url, init) => {
+function llmReply(init) {
   const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
   const content = JSON.stringify(texts.map((t) => `譯:${t}`));
   return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
-});
+}
+const llmFetch = vi.fn(async (_url, init) => llmReply(init));
 
 /** 模擬 Content Script 的 port，收集 Background 回傳的訊息 */
 function connectPort(chromeMock) {
   const received = [];
   const port = {
     name: PORT_NAME,
-    onDisconnect: { addListener: () => {} },
+    onDisconnect: { addListener: (fn) => { port.disconnect = fn; } },
     onMessage: { addListener: (fn) => { port.deliver = fn; } },
     postMessage: (m) => received.push(m),
   };
@@ -102,8 +103,7 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
       peak = Math.max(peak, active);
       await new Promise((r) => setTimeout(r, 10));
       active--;
-      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
-      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(texts.map((t) => `譯:${t}`)) } }] }), { status: 200 });
+      return llmReply(init);
     });
     try {
       const texts = Array.from({ length: 20 }, (_, i) => `Sequential ${i}`);
@@ -112,11 +112,7 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
       expect(peak).toBe(1);
       expect(received.flatMap((m) => m.results)).toHaveLength(20);
     } finally {
-      llmFetch.mockReset();
-      llmFetch.mockImplementation(async (_url, init) => {
-        const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
-        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(texts.map((t) => `譯:${t}`)) } }] }), { status: 200 });
-      });
+      llmFetch.mockImplementation(async (_url, init) => llmReply(init));
     }
   });
 
@@ -133,6 +129,51 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     expect(received.flatMap((m) => m.results)).toEqual([
       { id: 0, text: '譯:Stream one' }, { id: 1, text: '譯:Stream two' }, { id: 2, text: '譯:Stream three' },
     ]);
+  });
+
+  it('請求進行中陸續送來的零碎段落合併成下一個請求（FNR-007）', async () => {
+    let release;
+    llmFetch.mockImplementationOnce(async (url, init) => {
+      await new Promise((r) => { release = r; }); // 第一個請求先不回覆
+      return llmReply(init);
+    });
+    const { port, received } = connectPort(chromeMock);
+    const sendOne = (id, text) => port.deliver({
+      type: MSG.TRANSLATE_SEGMENTS, segments: [{ id, text }], targetLang: 'zh-TW', pageTitle: 'T',
+    });
+    sendOne(0, 'Heading A');
+    await until(() => llmCalls().length === 1);
+    // 第一個請求進行中，捲動又送來三個只有一個標題的訊息
+    sendOne(1, 'Heading B');
+    sendOne(2, 'Heading C');
+    sendOne(3, 'Heading D');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(llmCalls()).toHaveLength(1);
+    release();
+    await until(() => received.flatMap((m) => m.results).length === 4);
+    expect(llmCalls()).toHaveLength(2);
+    expect(JSON.parse(JSON.parse(llmCalls()[1][1].body).messages[1].content))
+      .toEqual(['Heading B', 'Heading C', 'Heading D']);
+  });
+
+  it('還原或關閉分頁後，佇列中尚未送出的段落不再翻譯', async () => {
+    let release;
+    llmFetch.mockImplementationOnce(async (url, init) => {
+      await new Promise((r) => { release = r; });
+      return llmReply(init);
+    });
+    const { port } = connectPort(chromeMock);
+    const sendOne = (id, text) => port.deliver({
+      type: MSG.TRANSLATE_SEGMENTS, segments: [{ id, text }], targetLang: 'zh-TW', pageTitle: 'T',
+    });
+    sendOne(0, 'Closing A');
+    await until(() => llmCalls().length === 1);
+    sendOne(1, 'Closing B');
+    await new Promise((r) => setTimeout(r, 30));
+    port.disconnect();
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(llmCalls()).toHaveLength(1);
   });
 
   it('換翻譯風格後重新翻譯', async () => {

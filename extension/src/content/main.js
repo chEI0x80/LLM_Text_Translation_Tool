@@ -11,7 +11,9 @@ import { MSG, PORT_NAME, PAGE_STATE } from '../shared/messages.js';
 import { collectBlocks, toSegment } from './extractor.js';
 import { renderTranslation } from './renderer.js';
 import { OriginalStore, BLOCK_STATE } from './original-store.js';
-import { ViewportQueue, DomWatcher } from './page-monitor.js';
+import { ViewportQueue, DomWatcher, sortByViewportPriority } from './page-monitor.js';
+import { loadSettings } from '../shared/settings.js';
+import { getProvider, DEFAULT_FLOW } from '../shared/providers.js';
 import { HoverOriginal } from './hover-original.js';
 import { showSelectionTranslation } from './selection-bubble.js';
 import { isOverlayNode } from './overlay.js';
@@ -31,6 +33,10 @@ let keepAlive = null;
 let nextId = 0;
 /** 已送出、等待譯文的段落 @type {Map<number, { block: Element, inlineElements: Element[] }>} */
 const inFlight = new Map();
+/** 已進入畫面範圍、但等待中的段落太多而暫緩送出的段落 @type {Element[]} */
+let waiting = [];
+/** 送出節奏（依服務而定，見 shared/providers.js） */
+let flow = DEFAULT_FLOW;
 let counts = { total: 0, done: 0, failed: 0 };
 let lastError = null;
 
@@ -58,8 +64,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 function getStatus() {
   let state = PAGE_STATE.IDLE;
-  if (active) state = inFlight.size > 0 ? PAGE_STATE.TRANSLATING : PAGE_STATE.TRANSLATED;
-  return { state, ...counts, pending: inFlight.size, error: lastError, targetLang };
+  const pending = inFlight.size + waiting.length;
+  if (active) state = pending > 0 ? PAGE_STATE.TRANSLATING : PAGE_STATE.TRANSLATED;
+  return { state, ...counts, pending, error: lastError, targetLang };
 }
 
 /** FNR-001：開啟整頁翻譯模式 */
@@ -77,8 +84,9 @@ function translatePage(lang, { showOriginalOnHover = true } = {}) {
   active = true;
   targetLang = lang;
   counts = { total: blocks.length, done: 0, failed: 0 };
-  monitor = new ViewportQueue(requestTranslation);
+  monitor = new ViewportQueue(onNearViewport);
   watchBlocks(blocks);
+  loadSettings().then((s) => { flow = getProvider(s).flow; fill(); }).catch(() => {});
   watcher = new DomWatcher(onDomChange, isOwnNode);
   watcher.observe(document.body);
   if (showOriginalOnHover) {
@@ -107,7 +115,33 @@ function isOwnNode(node) {
   return Boolean(el?.closest('[data-ltt-state]')) || isOverlayNode(node);
 }
 
-/** 頁面監聽器送來的段落：轉成佔位符文字後送給 Background */
+/** 頁面監聽器送來接近畫面的段落：先排入等待清單，再依目前的空位送出 */
+function onNearViewport(blocks) {
+  waiting.push(...blocks);
+  fill();
+}
+
+/**
+ * PER-001 送出節奏：等待譯文的段落維持在 flow.inFlight 段以內，讓伺服器隨時有下一批可做，
+ * 又不會一次塞太多。有空位時：
+ * 1. 先送接近畫面的段落，畫面上的最優先，已捲過去的最後（使用者快速捲動時不必等捲過去的段落）；
+ * 2. 都送完了，就預先送出畫面下方 flow.readAheadScreens 個畫面內的段落，讀者閱讀時伺服器也持續翻譯。
+ */
+function fill() {
+  if (!active) return;
+  let room = flow.inFlight - inFlight.size;
+  if (room <= 0) return;
+  const picked = [];
+  if (waiting.length > 0) {
+    waiting = sortByViewportPriority(waiting);
+    picked.push(...waiting.splice(0, room));
+    room -= picked.length;
+  }
+  if (room > 0 && waiting.length === 0) picked.push(...monitor.takeAhead(room, flow.readAheadScreens));
+  if (picked.length > 0) requestTranslation(picked);
+}
+
+/** 轉成佔位符文字後送給 Background */
 function requestTranslation(blocks) {
   if (!active) return;
   const segments = blocks.map((block) => {
@@ -156,6 +190,7 @@ function onPortMessage(msg) {
     }
   }
   if (inFlight.size === 0) stopKeepAlive();
+  fill();
 }
 
 function failInFlight(message) {
@@ -195,6 +230,7 @@ function restorePage() {
   }
   stopKeepAlive();
   inFlight.clear();
+  waiting = [];
   store.restoreAll();
   counts = { total: 0, done: 0, failed: 0 };
   lastError = null;

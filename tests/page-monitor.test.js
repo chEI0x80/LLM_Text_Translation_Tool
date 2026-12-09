@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ViewportQueue, sortByDocumentOrder } from '../extension/src/content/page-monitor.js';
+import { ViewportQueue, sortByDocumentOrder, sortByViewportPriority } from '../extension/src/content/page-monitor.js';
 
 /** jsdom 沒有 IntersectionObserver，用可手動觸發的假物件代替 */
 class FakeObserver {
@@ -82,5 +82,69 @@ describe('sortByDocumentOrder', () => {
     document.body.innerHTML = '<p id="a"></p><div><p id="b"></p></div><p id="c"></p>';
     const [a, b, c] = ['a', 'b', 'c'].map((id) => document.getElementById(id));
     expect(sortByDocumentOrder([c, a, b])).toEqual([a, b, c]);
+  });
+});
+
+/** jsdom 不做版面配置：指定每個元素相對畫面的位置（畫面高度 1000） */
+function place(el, top, height = 40) {
+  el.getBoundingClientRect = () => ({ top, bottom: top + height, height });
+}
+
+describe('預先翻譯與畫面優先順序（PER-001）', () => {
+  beforeEach(() => {
+    vi.stubGlobal('IntersectionObserver', FakeObserver);
+    vi.stubGlobal('innerHeight', 1000);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('takeAhead 只取畫面下方指定距離內、尚未送出的段落，由上到下排列', () => {
+    document.body.innerHTML = '<p>above</p><p>near</p><p>far</p><p>hidden</p><p>next</p>';
+    const [above, near, far, hidden, next] = document.querySelectorAll('p');
+    place(above, -500);
+    place(near, 1500);
+    place(far, 5000);
+    place(hidden, 0, 0);
+    place(next, 1200);
+    const q = new ViewportQueue(() => {});
+    q.observe([above, near, far, hidden, next]);
+    expect(q.takeAhead(10, 2)).toEqual([next, near]); // 畫面下方 2 個畫面（到 3000px）以內
+    expect(q.takeAhead(10, 2)).toEqual([]);           // 已取出的不再重複
+    expect(FakeObserver.last.targets.has(near)).toBe(false);
+  });
+
+  it('takeAhead 不超過指定數量', () => {
+    document.body.innerHTML = '<p>1</p><p>2</p><p>3</p>';
+    const ps = [...document.querySelectorAll('p')];
+    ps.forEach((p, i) => place(p, 1100 + i * 50));
+    const q = new ViewportQueue(() => {});
+    q.observe(ps);
+    expect(q.takeAhead(2, 1)).toEqual([ps[0], ps[1]]);
+  });
+
+  it('已預先送出的段落之後進入畫面時不會再送一次', () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<p>1</p>';
+    const p = document.querySelector('p');
+    place(p, 1100);
+    const onFlush = vi.fn();
+    const q = new ViewportQueue(onFlush);
+    q.observe([p]);
+    q.takeAhead(5, 1);
+    FakeObserver.last.callback([{ target: p, isIntersecting: true }]);
+    vi.advanceTimersByTime(200);
+    expect(onFlush).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('sortByViewportPriority：畫面上的最先，其次畫面下方由近到遠，已捲過的最後', () => {
+    document.body.innerHTML = '<p>passed</p><p>top</p><p>visible</p><p>below</p><p>farBelow</p>';
+    const [passed, top, visible, below, farBelow] = document.querySelectorAll('p');
+    place(passed, -900);
+    place(top, -20);   // 部分在畫面上
+    place(visible, 400);
+    place(below, 1300);
+    place(farBelow, 2600);
+    expect(sortByViewportPriority([farBelow, passed, below, visible, top]))
+      .toEqual([top, visible, below, farBelow, passed]);
   });
 });

@@ -31,6 +31,26 @@ export function makeBatches(segments, { maxSegments, maxChars } = DEFAULT_BATCH)
 }
 
 /**
+ * 從佇列前端取出一批段落（會修改 queue），規則與 makeBatches 相同。
+ * 只取連續且 belongs() 為真的段落（例如翻譯條件相同），遇到不同條件的段落就停止。
+ * @template {{text: string}} T
+ * @param {T[]} queue
+ * @param {(item: T) => boolean} [belongs]
+ * @returns {T[]}
+ */
+export function takeBatch(queue, { maxSegments, maxChars } = DEFAULT_BATCH, belongs = () => true) {
+  const batch = [];
+  let chars = 0;
+  while (queue.length > 0 && belongs(queue[0])) {
+    const len = queue[0].text.length;
+    if (batch.length > 0 && (batch.length >= maxSegments || chars + len > maxChars)) break;
+    batch.push(queue.shift()); // 單段超過上限時自成一批
+    chars += len;
+  }
+  return batch;
+}
+
+/**
  * 建立限制同時執行數的排程器。工作依送入順序（先進先出）執行，
  * 所以畫面上先出現的段落會先翻譯。
  * @returns {(task: () => Promise<any>) => Promise<any>}

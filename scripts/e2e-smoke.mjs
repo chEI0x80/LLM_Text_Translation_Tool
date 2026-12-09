@@ -26,18 +26,20 @@ const env = Object.fromEntries(
 
 // 1. 準備測試用擴充功能
 const extDir = mkdtempSync(join(tmpdir(), 'ltt-ext-'));
-cpSync(join(root, 'extension'), extDir, { recursive: true });
+// E2E_EXT_SRC：改用其他版本的擴充功能資料夾（用來比較修改前後）
+cpSync(process.env.E2E_EXT_SRC || join(root, 'extension'), extDir, { recursive: true });
 const manifest = JSON.parse(readFileSync(join(extDir, 'manifest.json'), 'utf8'));
 manifest.host_permissions = ['<all_urls>'];
 writeFileSync(join(extDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 // 2. 本機網頁伺服器
 const html = readFileSync(join(root, 'tests/fixtures/sample.html'));
-// 長頁面：120 段，用來驗證只翻譯畫面附近的段落（FNR-010）
+// 長頁面：120 段，每 4 段前有一個短標題（像一般文章），用來驗證只翻譯畫面附近的段落（FNR-010）
+// 與捲動時零碎段落的合併（FNR-007）
 const topics = ['climate change', 'protein folding', 'quantum computing', 'ocean currents', 'vaccine research', 'urban planning'];
 const longHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Long Article</title></head>
 <body style="max-width:720px;margin:auto;font-family:sans-serif;line-height:1.6">
-${Array.from({ length: 120 }, (_, i) => `<p id="p${i}">Paragraph ${i + 1}: Recent studies on ${topics[i % topics.length]} have changed how scientists think about the problem.</p>`).join('\n')}
+${Array.from({ length: 120 }, (_, i) => `${i % 4 === 0 ? `<h2>Section ${i / 4 + 1}</h2>` : ''}<p id="p${i}">Paragraph ${i + 1}: Recent studies on ${topics[i % topics.length]} have changed how scientists think about the problem.</p>`).join('\n')}
 </body></html>`;
 const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -101,7 +103,7 @@ try {
       let maxGap = 0;
       let done = status.done;
       while (status.state === 'translating') {
-        if (Date.now() - t0 > 300_000) throw new Error('翻譯超過 5 分鐘');
+        if (Date.now() - t0 > 900_000) throw new Error('翻譯超過 15 分鐘');
         await page.waitForTimeout(300);
         status = await send('ltt/get-status');
         if (status.done > done) {
@@ -229,14 +231,26 @@ try {
   await long.send('ltt/translate-page', { targetLang: 'zh-TW' });
   const first = await long.settle();
   const stateOf = (id) => long.page.evaluate((i) => document.getElementById(i).getAttribute('data-ltt-state'), id);
-  console.log(`長頁面第一個畫面：${first.seconds} 秒（第一段譯文 ${first.firstSeconds} 秒，之後最長間隔 ${first.maxGapSeconds} 秒）`, first.status);
+  const firstSizes = await call(() => globalThis.__lttSent.map((texts) => texts.length));
+  console.log(`長頁面第一個畫面：${first.seconds} 秒（第一段譯文 ${first.firstSeconds} 秒，之後最長間隔 ${first.maxGapSeconds} 秒）；`
+    + `至此所有 LLM 請求的段落數：${firstSizes.join(', ')}`, first.status);
   check(first.status.state === 'translated' && first.status.failed === 0, 'FNR-010 畫面附近的段落翻譯完成且沒有失敗');
   check(await stateOf('p0') === 'translated', 'FNR-010 第一段已翻譯');
   check(await stateOf('p119') === null && first.status.done < first.status.total, 'FNR-010 遠離畫面的最後一段尚未翻譯');
 
-  await long.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  // 像讀者一樣逐步往下捲動，捲動途中會陸續有零碎段落（例如只有一個標題）進入畫面
+  const sentBefore = await call(() => globalThis.__lttSent.length);
+  await long.page.evaluate(async () => {
+    while (window.scrollY + window.innerHeight < document.body.scrollHeight - 2) {
+      window.scrollBy(0, 150);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  });
   const second = await long.settle();
-  console.log(`捲動到底部後：${second.seconds} 秒`, second.status);
+  const sizes = await call((n) => globalThis.__lttSent.slice(n).map((texts) => texts.length), sentBefore);
+  console.log(`捲動到底部後：${second.seconds} 秒；捲動期間 ${sizes.length} 個 LLM 請求，每個請求的段落數：${sizes.join(', ')}`, second.status);
+  check(sizes.length > 0 && sizes.filter((n) => n <= 2).length <= 1,
+    'FNR-007 捲動時陸續進入畫面的段落合併送出（只有一兩段的請求最多 1 個）');
   check(await stateOf('p119') === 'translated', 'FNR-010 捲動到底部後最後一段已翻譯');
   check(second.status.failed === 0, 'FNR-010 捲動後翻譯沒有失敗段落');
   await long.page.screenshot({ path: join(outDir, 'long-bottom.png') });

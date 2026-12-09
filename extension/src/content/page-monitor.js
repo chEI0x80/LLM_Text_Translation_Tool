@@ -13,11 +13,13 @@ export class ViewportQueue {
     this.onFlush = onFlush;
     this.delayMs = delayMs;
     this.queued = new Set();
+    /** 監測中、尚未送出的段落（預先翻譯時從這裡挑） */
+    this.watching = new Set();
     this.timer = null;
     this.observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        this.observer.unobserve(entry.target); // 每個段落只送一次
+        if (!entry.isIntersecting || !this.watching.has(entry.target)) continue;
+        this.release(entry.target); // 每個段落只送一次
         this.queued.add(entry.target);
       }
       this.schedule();
@@ -25,7 +27,35 @@ export class ViewportQueue {
   }
 
   observe(blocks) {
-    for (const block of blocks) this.observer.observe(block);
+    for (const block of blocks) {
+      this.watching.add(block);
+      this.observer.observe(block);
+    }
+  }
+
+  release(block) {
+    this.watching.delete(block);
+    this.observer.unobserve(block);
+  }
+
+  /**
+   * 預先翻譯（PER-001）：取出畫面下方 screens 個畫面高度內、尚未送出的段落，依由上到下的順序，最多 limit 段。
+   * 讀者閱讀時伺服器可以繼續翻譯接下來的內容；只往下取一定距離，不會把長頁面全部翻完。
+   */
+  takeAhead(limit, screens) {
+    if (limit <= 0) return [];
+    const bottom = window.innerHeight * (1 + screens);
+    const picked = [];
+    for (const block of this.watching) {
+      const rect = block.getBoundingClientRect();
+      // 隱藏的元素高度為 0，不翻譯；已在畫面上方的段落不屬於「接下來」的內容
+      if (rect.height === 0 || rect.bottom <= 0 || rect.top >= bottom) continue;
+      picked.push({ block, top: rect.top });
+    }
+    picked.sort((a, b) => a.top - b.top);
+    const blocks = picked.slice(0, limit).map((p) => p.block);
+    for (const block of blocks) this.release(block);
+    return blocks;
   }
 
   schedule() {
@@ -43,7 +73,25 @@ export class ViewportQueue {
     clearTimeout(this.timer);
     this.timer = null;
     this.queued.clear();
+    this.watching.clear();
   }
+}
+
+/**
+ * 依與畫面的距離排序：畫面上的段落最優先（由上到下），其次是畫面下方較近的，最後是已捲過去的。
+ * 使用者快速捲動時，目前看得到的段落不必排在捲過去的段落後面。
+ */
+export function sortByViewportPriority(blocks) {
+  const ABOVE = 1e9; // 畫面上方的段落一律排在最後
+  const rank = (block) => {
+    const { top, bottom } = block.getBoundingClientRect();
+    if (bottom > 0) return top;  // 畫面上或畫面下方：越上面越先
+    return ABOVE - bottom;       // 已捲過：離畫面越近越先
+  };
+  return blocks
+    .map((block) => ({ block, r: rank(block) }))
+    .sort((a, b) => a.r - b.r)
+    .map((x) => x.block);
 }
 
 /**
