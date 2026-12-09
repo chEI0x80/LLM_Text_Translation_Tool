@@ -7,6 +7,7 @@
  */
 import { parseTranslationArray } from './response-parser.js';
 import { getLanguage } from '../shared/languages.js';
+import { isKeyAllowedFor } from '../shared/key-guard.js';
 
 export const DEFAULTS = {
   timeoutMs: 90_000,          // RLR-001
@@ -63,6 +64,10 @@ export function buildMessages(texts, { targetLang, pageTitle } = {}) {
 }
 
 async function request(settings, path, init, timeoutMs) {
+  // SFR-004：就算設定有誤，也絕不把 Google 金鑰送到其他伺服器
+  if (!isKeyAllowedFor(settings.apiKey ?? '', settings.apiUrl)) {
+    throw new LlmError('API Key 是 Google Gemini 的金鑰，不能送到其他伺服器，請到設定頁修正', { retryable: false });
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;

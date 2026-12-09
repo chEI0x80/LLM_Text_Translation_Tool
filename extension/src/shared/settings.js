@@ -4,9 +4,12 @@
  */
 export const DEFAULT_SETTINGS = {
   provider: 'selfHosted',
+  // 目前使用中服務的連線設定（Background 直接使用）
   apiUrl: '',
   apiKey: '',
   model: '',
+  // 各服務分開保存的設定：{ [providerId]: { apiUrl, apiKey, model } }，切換服務時不會混用金鑰
+  profiles: {},
   targetLang: 'zh-TW',
 };
 

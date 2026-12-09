@@ -161,24 +161,49 @@ try {
   const result = async () => (await options.textContent('#result')).trim();
   const storedKey = () => sw.evaluate(async () => (await chrome.storage.local.get('apiKey')).apiKey);
   await options.screenshot({ path: join(outDir, 'options-current.png') });
-  await options.selectOption('#provider', 'gemini');
+  const startProvider = await options.inputValue('#provider');
+  const startUrl = await options.inputValue('#api-url');
+  const savedKey = await storedKey();
+  const FAKE_GEMINI_KEY = 'AQ.fake-gemini-key-for-e2e-test-0123456789';
 
+  await options.selectOption('#provider', 'gemini');
   check(!(await options.isVisible('#api-url')) && await options.isVisible('#api-key'),
     'UIR-005 選 Gemini 時只顯示 API Key，API URL 收進進階設定');
-  await options.screenshot({ path: join(outDir, 'options-gemini.png') });
-
-  const savedKey = await storedKey();
   await options.fill('#api-key', '');
   await options.click('#save');
   check(await result() === '請貼上 API Key' && await storedKey() === savedKey,
     'UIR-005 Gemini 沒填 API Key 時不能儲存');
 
+  // 切換服務時金鑰不會跟著帶過去，切回來時還原（SFR-004）
+  await options.fill('#api-key', FAKE_GEMINI_KEY);
+  await options.screenshot({ path: join(outDir, 'options-gemini.png') });
+  await options.selectOption('#provider', startProvider);
+  check(await options.inputValue('#api-key') === '' && await options.inputValue('#api-url') === startUrl,
+    'SFR-004 從 Gemini 切到原本的服務時，金鑰欄位不帶入 Gemini 金鑰，網址還原為該服務的設定');
+  await options.selectOption('#provider', 'gemini');
+  check(await options.inputValue('#api-key') === FAKE_GEMINI_KEY, 'SFR-004 切回 Gemini 時還原剛才輸入的金鑰');
+
+  // 防呆：Gemini 金鑰填到自架伺服器
   await options.selectOption('#provider', 'selfHosted');
-  check(await options.isVisible('#api-url') && await options.inputValue('#api-url') === '',
-    'UIR-005 選自架伺服器時顯示空白的 API URL 欄位');
+  await options.fill('#api-url', 'http://my-server.example:16705/v1');
+  await options.fill('#model', 'delta');
+  await options.fill('#api-key', FAKE_GEMINI_KEY);
   await options.click('#save');
-  check((await result()).startsWith('請輸入 API URL'), 'UIR-005 自架伺服器沒填 API URL 時不能儲存');
-  await options.screenshot({ path: join(outDir, 'options-selfhosted.png') });
+  check((await result()).includes('Google Gemini 的 API Key') && await storedKey() === savedKey,
+    'SFR-004 自架伺服器填入 Gemini 金鑰時擋下，不儲存');
+  await options.screenshot({ path: join(outDir, 'options-key-guard.png') });
+
+  // 防呆：Gemini 網址填到自架伺服器
+  await options.fill('#api-key', '');
+  await options.fill('#api-url', 'https://generativelanguage.googleapis.com/v1beta/openai');
+  await options.click('#save');
+  check((await result()).includes('改選 Google Gemini'), 'SFR-004 自架伺服器填入 Gemini 網址時提示改選 Gemini');
+
+  await options.selectOption('#provider', 'custom');
+  check(await options.isVisible('#api-url') && await options.inputValue('#api-url') === '',
+    'UIR-005 選自訂服務時顯示空白的 API URL 欄位');
+  await options.click('#save');
+  check((await result()).startsWith('請輸入 API URL'), 'UIR-005 沒填 API URL 時不能儲存');
 } finally {
   await context.close();
   server.close();

@@ -4,11 +4,14 @@
  * FNR-009、UIR-005、UIR-006：選擇 LLM 服務、設定 API Key（及 API URL、模型名稱）並測試連線。
  * - Gemini：網址與模型固定，收進「進階設定」，使用者只需貼上 API Key（必填）。
  * - 自架伺服器、自訂：API URL 與模型名稱必填，API Key 可留空。
+ * - 每個服務分開保存網址、金鑰與模型，切換服務時欄位換成該服務自己的設定。
+ * SFR-004：防止把 Gemini 金鑰或網址填到其他服務。
  * DIC-005：儲存時向使用者要求連線到該 LLM 伺服器的權限。
  */
 import { MSG } from '../shared/messages.js';
 import { PROVIDERS, getProvider } from '../shared/providers.js';
 import { loadSettings, saveSettings, normalizeApiUrl, originPattern } from '../shared/settings.js';
+import { looksLikeGoogleKey, isGoogleApiUrl } from '../shared/key-guard.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -30,20 +33,35 @@ for (const p of Object.values(PROVIDERS)) ui.provider.add(new Option(p.label, p.
 
 const settings = await loadSettings();
 const initial = getProvider(settings);
+/** 各服務的設定（含尚未儲存的輸入），切換服務時用來保存與還原欄位 */
+const profiles = structuredClone(settings.profiles ?? {});
+// 舊版設定沒有 profiles：把目前的設定歸到目前的服務
+profiles[initial.id] ??= { apiUrl: settings.apiUrl, apiKey: settings.apiKey, model: settings.model };
+
+let shownProvider = initial;
 ui.provider.value = initial.id;
-ui.apiUrl.value = settings.apiUrl || initial.apiUrl;
-ui.apiKey.value = settings.apiKey;
-ui.model.value = settings.model || initial.model;
-applyLayout(initial);
+fillFields(initial);
 
 ui.provider.addEventListener('change', () => {
-  const p = currentProvider();
-  ui.apiUrl.value = p.apiUrl;
-  ui.model.value = p.model;
+  profiles[shownProvider.id] = readFields(); // 先記住切換前輸入的內容
+  shownProvider = currentProvider();
+  fillFields(shownProvider);
   ui.modelList.replaceChildren();
   ui.result.hidden = true;
-  applyLayout(p);
 });
+
+/** 以該服務保存的設定填入欄位，沒有保存過則用服務的預設值 */
+function fillFields(p) {
+  const saved = profiles[p.id] ?? {};
+  ui.apiUrl.value = saved.apiUrl || p.apiUrl;
+  ui.apiKey.value = saved.apiKey ?? '';
+  ui.model.value = saved.model || p.model;
+  applyLayout(p);
+}
+
+function readFields() {
+  return { apiUrl: ui.apiUrl.value.trim(), apiKey: ui.apiKey.value.trim(), model: ui.model.value.trim() };
+}
 
 ui.toggleKey.addEventListener('click', () => {
   const show = ui.apiKey.type === 'password';
@@ -72,7 +90,8 @@ ui.test.addEventListener('click', async () => {
   ui.modelList.replaceChildren(...models.map((id) => new Option(id, id)));
   if (!ui.model.value && models.length > 0) {
     ui.model.value = models[0];
-    await saveSettings({ model: ui.model.value });
+    profiles[currentProvider().id].model = ui.model.value;
+    await saveSettings({ model: ui.model.value, profiles });
   }
   const found = models.includes(ui.model.value) ? '' : `\n注意：找不到模型「${ui.model.value}」，請確認名稱。`;
   const list = models.length <= 5 ? `：${models.join('、')}` : `（共 ${models.length} 個）`;
@@ -128,6 +147,18 @@ async function save({ requireModel }) {
     ui.model.focus();
     return false;
   }
+  // SFR-004 防呆：Gemini 的金鑰或網址不能用在其他服務
+  if (!p.fixedEndpoint && isGoogleApiUrl(apiUrl)) {
+    showResult(false, '這是 Google Gemini 的網址，請在「LLM 服務」改選 Google Gemini');
+    ui.provider.focus();
+    return false;
+  }
+  if (!p.fixedEndpoint && apiKey && looksLikeGoogleKey(apiKey)) {
+    showResult(false, '這看起來是 Google Gemini 的 API Key，不能送到其他伺服器，否則可能外洩。'
+      + '\n請清除 API Key，或在「LLM 服務」改選 Google Gemini。');
+    ui.apiKey.focus();
+    return false;
+  }
 
   // 必須在按鈕事件中第一個 await 之前呼叫，瀏覽器才會顯示權限詢問
   const granted = await chrome.permissions.request({ origins: [pattern] });
@@ -137,7 +168,8 @@ async function save({ requireModel }) {
   }
   ui.apiUrl.value = apiUrl;
   ui.model.value = model;
-  await saveSettings({ provider: p.id, apiUrl, apiKey, model });
+  profiles[p.id] = { apiUrl, apiKey, model };
+  await saveSettings({ provider: p.id, apiUrl, apiKey, model, profiles });
   return true;
 }
 
