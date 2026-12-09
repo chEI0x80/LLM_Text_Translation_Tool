@@ -52,12 +52,13 @@ table([
     ("D5", "覆蓋前保存原始節點，還原時放回原節點", "還原後與原頁面完全相同，網頁原有的事件監聽仍有效", "FNR-005、RLR-004"),
     ("D6", "Content Script 與 Background 以 port 長連線溝通", "捲動時會多次送出段落、Background 逐批回傳，單次訊息無法做到", "IIR-003、IIR-004"),
     ("D7", "只翻譯畫面附近的段落（IntersectionObserver）", "長頁面不必一次全部翻譯，第一畫面較快出現，也節省 LLM 用量", "FNR-010、PER-001"),
-    ("D8", "批次大小依服務調整，所有請求共用同時執行上限 3", "Gemini 每分鐘請求數有限 → 大批次；自架伺服器回應慢但可並行 → 小批次", "FNR-007、PER-004"),
+    ("D8", "批次大小與同時請求數依服務調整", "Gemini 每分鐘請求數有限 → 大批次、同時 3 個；自架伺服器同時處理多個請求會互相拖慢 → 一次 1 個，依閱讀順序翻譯", "FNR-007、PER-004"),
     ("D9", "採用 OpenAI 相容 API，並提供服務預設", "同一份程式可接自架伺服器、Gemini 與其他服務，互為備援", "EIR-004、DIC-003"),
     ("D10", "金鑰防呆分兩層：設定頁與 LLM 用戶端", "設定頁擋住錯誤設定；就算設定被繞過，用戶端也不會把 Google 金鑰送到其他伺服器", "SFR-004"),
     ("D11", "快取鍵包含服務網址、翻譯風格與該段用到的術語", "換服務、風格或修改相關術語後自動重新翻譯，不會顯示過期的譯文；無關的術語不影響既有快取", "FNR-011、FNR-015、FNR-016"),
     ("D12", "原文提示框與選取翻譯視窗放在 Shadow DOM 中", "不受網頁 CSS 影響，也不會被文字擷取器當成段落翻譯", "FNR-013、FNR-017"),
     ("D13", "以 MutationObserver 偵測新內容，再重新擷取尚未處理的區塊", "沿用同一套擷取規則；本系統自己造成的變動（覆蓋譯文、浮動元件）不觸發", "FNR-012"),
+    ("D14", "自架伺服器使用串流回應，每段譯文完成即顯示", "整批完成才顯示時第一段要等 30 秒以上；串流後第一段約 5～7 秒，之後約每 3 秒一段，比閱讀一段的時間短，讀者幾乎不必等待", "PER-001"),
 ], [1.2, 5.0, 6.8, 3.0], ["編號", "決策", "理由", "相關需求"], size=10)
 h(2, "2.3. 檔案結構")
 table([
@@ -67,7 +68,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（13 個檔案、96 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（14 個檔案、106 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -157,23 +158,28 @@ h(2, "3.3. Background（BGS 1.3）")
 h(3, "3.3.1. 主控與排程器（service-worker.js、scheduler.js）")
 para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快取（3.3.4 節），命中的段落立即以一則 BATCH_RESULT 回傳；"
      "未命中的段落依目前服務的批次上限以 makeBatches() 分批，"
-     "每一批交給全域的 createLimiter(3) 執行；所有分頁、所有捲動送來的請求共用這個上限，依送入順序（FIFO）執行。"
-     "每一批獨立處理，完成後寫入快取並立即以 BATCH_RESULT 回傳，某一批失敗只影響該批段落（RLR-002）。")
+     "每一批交給該服務的同時執行上限（createLimiter(concurrency)：自架伺服器 1，其他服務 3）執行；"
+     "所有分頁、所有捲動送來的請求共用同一個上限，依送入順序（FIFO）執行，所以畫面上方的段落先翻譯。"
+     "自架伺服器使用串流回應：LLM 用戶端每解析出一段譯文就呼叫 onSegment，Background 立即以只含該段的 BATCH_RESULT 回傳（D14）；"
+     "整批完成後再寫入快取並回傳尚未送出的段落。每一批獨立處理，某一批失敗只影響該批尚未顯示的段落（RLR-002）。")
 para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 LLM 翻譯選取的文字」（只在有選取文字時出現）。"
      "點選後瀏覽器授予 activeTab 權限，Background 注入 Content Script 並送出 SHOW_SELECTION；"
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"
      "選取文字上限 4,000 字。")
 table([
-    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "8 段／1,200 字元", "回應較慢但可並行，用小批次讓第一批較快出現"),
-    ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數"),
-    ("自訂", "使用者輸入", "使用者輸入", "選填", "12 段／2,000 字元", "一般 OpenAI 相容服務的折衷值"),
+    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "8 段／1,200 字元", "一次 1 個請求、串流回應；每段完成即顯示"),
+    ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數；同時 3 個"),
+    ("自訂", "使用者輸入", "使用者輸入", "選填", "12 段／2,000 字元", "一般 OpenAI 相容服務的折衷值；同時 3 個"),
 ], [3.4, 1.8, 2.8, 1.4, 2.6, 4.0], ["服務", "網址", "模型", "金鑰", "批次上限", "理由"], size=10)
 h(3, "3.3.2. LLM 用戶端（llm-client.js）")
 para("translateTexts() 以 buildMessages() 組合提示詞後 POST /chat/completions（temperature 0.2），"
      "再以回應解析器取出譯文。提示詞集中在此檔案（MTR-002），要求 LLM 只回傳等長的 JSON 字串陣列、保留佔位符、"
      "不翻譯網址與程式碼，並附上頁面標題作為上下文；目標語言為繁體中文時要求使用台灣用語。"
      "選擇正式或口語風格時加入對應的語氣要求（FNR-016）；術語表只附上這批文字中出現的詞條（不分大小寫），"
-     "要求 LLM 一律使用指定譯詞（FNR-015），避免提示詞過長。請求失敗的處理：")
+     "要求 LLM 一律使用指定譯詞（FNR-015），避免提示詞過長。"
+     "傳入 stream 與 onSegment 時請求加上 stream: true，以 Server-Sent Events 逐段讀取回應，"
+     "交給 ArrayStreamParser 解析；每段譯文只回報一次，重試時已回報的段落不再回報。"
+     "伺服器回傳一般 JSON（不支援串流）時照常處理；串流中超過 90 秒沒有收到資料視為逾時。請求失敗的處理：")
 table([
     ("逾時", "90 秒未回應即中止（AbortController）", "可重試"),
     ("連線失敗、HTTP 5xx、回應格式錯誤", "重試，最多 2 次", "可重試"),
@@ -186,6 +192,9 @@ table([
 h(3, "3.3.3. 回應解析器（response-parser.js）")
 para("parseTranslationArray(content, n) 先移除 <think>…</think> 思考內容與 ```json 程式碼框，再取出第一個 [ 到最後一個 ] 之間的文字解析為 JSON。"
      "結果必須是長度為 n 的字串陣列，否則丟出 ParseError，由 LLM 用戶端重試（FNR-008）。")
+para("ArrayStreamParser 在串流時逐字掃描：略過開頭的思考內容與程式碼框後找到陣列的 [，"
+     "每遇到一個完整的 JSON 字串（處理跳脫字元）就回報其索引與內容，遇到 ] 後停止。"
+     "整批完成後仍以 parseTranslationArray 驗證段落數。")
 h(3, "3.3.4. 翻譯快取（cache.js）")
 para("cacheKey() 以 SHA-256 雜湊 [服務網址, 模型, 目標語言, 翻譯風格, 這段文字用到的術語, 原文] 作為鍵（取前 128 位元），"
      "所以換服務、模型、風格或修改相關術語後會重新翻譯（FNR-011、D11）。TranslationCache 的設計：")
