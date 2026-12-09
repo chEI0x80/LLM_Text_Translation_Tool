@@ -24,8 +24,9 @@ describe('getProvider（EIR-004）', () => {
     expect(PROVIDERS.gemini.batch.maxSegments).toBeGreaterThan(PROVIDERS.selfHosted.batch.maxSegments);
   });
 
-  it('自架伺服器一次只送一個請求，等回覆後再送下一批；其他服務最多同時 3 個（PER-004）', () => {
-    expect(PROVIDERS.selfHosted.concurrency).toBe(1);
+  it('自架伺服器最多同時 2 個請求且錯開送出；各服務都不超過 3 個（PER-004）', () => {
+    expect(PROVIDERS.selfHosted.concurrency).toBe(2);
+    expect(PROVIDERS.selfHosted.stagger).toBe(true);
     for (const p of Object.values(PROVIDERS)) {
       expect(p.concurrency).toBeGreaterThanOrEqual(1);
       expect(p.concurrency).toBeLessThanOrEqual(MAX_CONCURRENCY);

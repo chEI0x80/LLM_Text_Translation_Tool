@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { makeBatches, takeBatch, createLimiter } from '../extension/src/background/scheduler.js';
+import { makeBatches, takeBatch, createLimiter, createStaggeredLimiter } from '../extension/src/background/scheduler.js';
 
 const segs = (lengths) => lengths.map((len, id) => ({ id, text: 'x'.repeat(len) }));
 const ids = (batches) => batches.map((b) => b.map((s) => s.id));
@@ -75,5 +75,44 @@ describe('createLimiter（PER-004）', () => {
       limit(async () => 'ok'),
     ]);
     expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+  });
+});
+
+describe('createStaggeredLimiter（PER-004）', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('前一個工作開始收到譯文（ready）之前不開始下一個；之後最多同時 limit 個', async () => {
+    const limit = createStaggeredLimiter(2);
+    const started = [];
+    const readies = [];
+    const finishes = [];
+    for (let i = 0; i < 3; i++) {
+      limit((ready) => new Promise((resolve) => {
+        started.push(i);
+        readies[i] = ready;
+        finishes[i] = resolve;
+      }));
+    }
+    await tick();
+    expect(started).toEqual([0]);
+    readies[0]();
+    await tick();
+    expect(started).toEqual([0, 1]);
+    readies[1]();
+    await tick();
+    expect(started).toEqual([0, 1]); // 已有 2 個在執行
+    finishes[0]();
+    await tick();
+    expect(started).toEqual([0, 1, 2]);
+  });
+
+  it('工作沒有呼叫 ready 就結束或失敗時，也會開始下一個', async () => {
+    const limit = createStaggeredLimiter(2);
+    const order = [];
+    await Promise.allSettled([
+      limit(async () => { order.push('a'); throw new Error('x'); }),
+      limit(async () => { order.push('b'); }),
+    ]);
+    expect(order).toEqual(['a', 'b']);
   });
 });

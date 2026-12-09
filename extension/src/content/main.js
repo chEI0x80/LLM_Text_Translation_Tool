@@ -8,8 +8,8 @@
  * 另外負責顯示右鍵選單的選取文字翻譯（FNR-017）。
  */
 import { MSG, PORT_NAME, PAGE_STATE } from '../shared/messages.js';
-import { collectBlocks, toSegment } from './extractor.js';
-import { renderTranslation } from './renderer.js';
+import { collectBlocks, toSegment, unwrapAll, WRAP_ATTR } from './extractor.js';
+import { renderTranslation, stripPlaceholders } from './renderer.js';
 import { OriginalStore, BLOCK_STATE } from './original-store.js';
 import { ViewportQueue, DomWatcher, sortByViewportPriority } from './page-monitor.js';
 import { loadSettings } from '../shared/settings.js';
@@ -112,7 +112,7 @@ function onDomChange() {
 /** 本系統自己造成的 DOM 變動：覆蓋譯文（在已標記的區塊內）與浮動元件 */
 function isOwnNode(node) {
   const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-  return Boolean(el?.closest('[data-ltt-state]')) || isOverlayNode(node);
+  return Boolean(el?.closest(`[data-ltt-state], [${WRAP_ATTR}]`)) || isOverlayNode(node);
 }
 
 /** 頁面監聽器送來接近畫面的段落：先排入等待清單，再依目前的空位送出 */
@@ -146,8 +146,8 @@ function requestTranslation(blocks) {
   if (!active) return;
   const segments = blocks.map((block) => {
     const id = nextId++;
-    const { text, inlineElements } = toSegment(block);
-    inFlight.set(id, { block, inlineElements });
+    const { text, inlineElements, attr } = toSegment(block);
+    inFlight.set(id, { block, inlineElements, attr });
     store.mark(block, BLOCK_STATE.PENDING);
     return { id, text };
   });
@@ -180,7 +180,8 @@ function onPortMessage(msg) {
     if (!entry) continue;
     inFlight.delete(r.id);
     if (typeof r.text === 'string') {
-      store.replace(entry.block, (b) => renderTranslation(b, r.text, entry.inlineElements));
+      if (entry.attr) store.replaceAttr(entry.block, entry.attr, stripPlaceholders(r.text));
+      else store.replace(entry.block, (b) => renderTranslation(b, r.text, entry.inlineElements));
       counts.done++;
     } else {
       // FNR-008、RLR-001：失敗的段落保留原文並標示
@@ -232,6 +233,7 @@ function restorePage() {
   inFlight.clear();
   waiting = [];
   store.restoreAll();
+  unwrapAll(document.body); // 拆掉包住散落文字的 <span>
   counts = { total: 0, done: 0, failed: 0 };
   lastError = null;
 }

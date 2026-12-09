@@ -14,12 +14,27 @@ const TOKEN = /<(\d+)\/>|<(\d+)>|<\/(\d+)>/g;
  * @param {Element[]} inlineElements  toSegment() 產生的對照表
  * @param {Document} doc
  */
-export function buildFragment(translated, inlineElements, doc = document) {
+export function buildFragment(translated, inlineElements, doc = document, moved = new Map()) {
   const root = doc.createDocumentFragment();
   const stack = [{ n: null, node: root }];
   let last = 0;
   const appendText = (s) => {
     if (s) stack[stack.length - 1].node.appendChild(doc.createTextNode(s));
+  };
+  /**
+   * 優先使用原本的元素（連結、按鈕的事件監聽與狀態都保留，翻譯期間仍可使用）；
+   * 同一個佔位符出現第二次時才複製。原本的子節點記錄在 moved，供還原使用。
+   */
+  const take = (src, deep) => {
+    if (moved.has(src)) return src.cloneNode(deep);
+    moved.set(src, Array.from(src.childNodes));
+    if (!deep) src.replaceChildren();
+    return src;
+  };
+  const fail = () => {
+    for (const [el, children] of moved) el.replaceChildren(...children);
+    moved.clear();
+    return null;
   };
 
   for (const m of translated.matchAll(TOKEN)) {
@@ -30,21 +45,21 @@ export function buildFragment(translated, inlineElements, doc = document) {
 
     if (selfClose !== null) {
       const src = inlineElements[selfClose];
-      if (!src) return null;
-      top.appendChild(src.cloneNode(true)); // 不翻譯的元素整個複製
+      if (!src) return fail();
+      top.appendChild(take(src, true)); // 不翻譯的元素整個保留
     } else if (open !== null) {
       const src = inlineElements[open];
-      if (!src) return null;
-      const el = src.cloneNode(false); // 只複製標籤與屬性，內容放譯文
+      if (!src) return fail();
+      const el = take(src, false); // 保留標籤與屬性，內容放譯文
       top.appendChild(el);
       stack.push({ n: open, node: el });
     } else {
-      if (stack.length === 1 || stack[stack.length - 1].n !== close) return null;
+      if (stack.length === 1 || stack[stack.length - 1].n !== close) return fail();
       stack.pop();
     }
   }
   appendText(translated.slice(last));
-  return stack.length === 1 ? root : null;
+  return stack.length === 1 ? root : fail();
 }
 
 /** 移除所有佔位符，只留文字（佔位符解析失敗時的備案） */
@@ -52,10 +67,15 @@ export function stripPlaceholders(text) {
   return text.replace(TOKEN, '');
 }
 
-/** 用譯文覆蓋區塊內容 */
+/**
+ * 用譯文覆蓋區塊內容。
+ * @returns {Map<Element, Node[]>} 被重複使用的行內元素與其原本的子節點（還原時放回）
+ */
 export function renderTranslation(block, translated, inlineElements) {
   const doc = block.ownerDocument;
-  const fragment = buildFragment(translated, inlineElements, doc)
+  const moved = new Map();
+  const fragment = buildFragment(translated, inlineElements, doc, moved)
     ?? doc.createTextNode(stripPlaceholders(translated));
   block.replaceChildren(fragment);
+  return moved;
 }

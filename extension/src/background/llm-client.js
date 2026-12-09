@@ -51,8 +51,9 @@ async function rateLimitError(res) {
  * @param {object} context
  * @param {string} [context.style]  翻譯風格 id（FNR-016）
  * @param {{source: string, target: string}[]} [context.glossary]  術語表（FNR-015），只附上這批用得到的詞條
+ * @param {boolean} [context.insist]  這些文字上次被原樣回傳，要求這次一定要翻譯
  */
-export function buildMessages(texts, { targetLang, pageTitle, style, glossary } = {}) {
+export function buildMessages(texts, { targetLang, pageTitle, style, glossary, insist } = {}) {
   const lang = getLanguage(targetLang).promptName;
   const rules = [
     `You are a professional web page translator. Translate every string in the user's JSON array into ${lang}.`,
@@ -62,6 +63,10 @@ export function buildMessages(texts, { targetLang, pageTitle, style, glossary } 
     '3. Keep URLs, code, numbers and names that should not be translated as they are.',
     `4. If a string is already in ${lang}, return it unchanged.`,
   ];
+  if (insist) {
+    rules.push(`IMPORTANT: these strings were returned untranslated last time. Translate every one of them into ${lang} now. `
+      + 'Only names of people, products and brands, code and URLs may stay in the original language.');
+  }
   const stylePrompt = getStyle(style).prompt;
   if (stylePrompt) rules.push(`5. ${stylePrompt}`);
   const terms = relevantTerms(glossary, texts);

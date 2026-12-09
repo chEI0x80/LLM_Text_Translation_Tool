@@ -11,7 +11,8 @@
  *   第一批 65.4 秒）。重點是讓使用者讀完一段時下一段已經翻好，所以：
  *   1. 串流回應（stream）：每段譯文一完成就顯示，不等整批。實測 8 段一批，
  *      第一段 7.7 秒，之後約每 3 秒一段，比讀一段譯文的時間短。
- *   2. 一次只送一個請求（concurrency 1），等回覆後再送下一批，依閱讀順序翻譯。
+ *   2. 錯開送出：同時最多 2 個請求，但前一個開始回傳譯文後才送下一個。實測同時 2 個時每段
+ *      3.9 → 3.2 秒，而第一段不會因同時讀提示詞而變慢（同時送出時第一段 7 → 15 秒）。
  *   3. 捲動時陸續進入畫面的零碎段落先排隊，請求進行中累積的段落合併成下一個請求
  *      （見 background/service-worker.js 的 pump()）。
  */
@@ -32,9 +33,10 @@ export const PROVIDERS = {
     requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
     batch: { maxSegments: 16, maxChars: 1200 }, // 短標題可多放幾個，長段落由字數上限控制
-    concurrency: 1, // 等回覆後才送下一批
+    concurrency: 2, // 最多同時 2 個請求，且錯開送出（stagger）
+    stagger: true,  // 前一個請求開始回傳譯文後才送下一個：第一段不變慢，換批時不必等伺服器讀提示詞
     stream: true,   // 每段譯文完成就顯示
-    flow: { inFlight: 24, readAheadScreens: 3 }, // 讀者閱讀時伺服器繼續翻譯下方 3 個畫面
+    flow: { inFlight: 36, readAheadScreens: 3 }, // 讀者閱讀時伺服器繼續翻譯下方 3 個畫面
   },
   gemini: {
     id: 'gemini',

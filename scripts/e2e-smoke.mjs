@@ -139,10 +139,19 @@ try {
     code: document.querySelector('p code')?.textContent,
     pre: document.getElementById('code-block').textContent,
     textarea: document.getElementById('comment').value,
+    like: document.getElementById('like').textContent,
+    mixed: document.getElementById('mixed').textContent,
+    placeholder: document.getElementById('q').getAttribute('placeholder'),
+    query: document.getElementById('q').value,
+    submit: document.getElementById('go').value,
     translatedCount: document.querySelectorAll('[data-ltt-state="translated"]').length,
     // 譯文與原文相同的段落（LLM 沒有翻譯）不會寫入快取
     untranslated: [...document.querySelectorAll('[data-ltt-state="translated"]')]
-      .map((el) => el.textContent.trim()).filter((t) => !/[一-鿿]/.test(t)),
+      // 表單元素翻譯的是屬性（按鈕標籤、提示文字），不是 textContent
+      .map((el) => (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
+        ? (el.tagName === 'INPUT' && el.type !== 'text' && el.type !== 'search' ? el.value : el.placeholder)
+        : el.textContent).trim())
+      .filter((t) => !/[一-鿿]/.test(t)),
   }));
   console.log(after);
   check(status.state === 'translated' && status.failed === 0, 'FNR-001 整頁翻譯完成且沒有失敗段落');
@@ -150,7 +159,14 @@ try {
   check(after.link?.includes('href="https://developer.chrome.com/docs/extensions"'), 'FNR-004 連結 href 保留');
   check(after.code === 'npm install', 'FNR-003 行內程式碼未被翻譯');
   check(after.pre.includes('console.log("Hello world")'), 'FNR-002 程式碼區塊未被翻譯');
-  check(after.textarea === 'Write your comment here', 'SFR-002 表單欄位未被翻譯');
+  check(after.textarea === 'Write your comment here' && after.query === '', 'SFR-002 表單欄位內容未被翻譯');
+  const han = /[一-鿿]/;
+  check(han.test(after.like) && han.test(after.submit), 'FNR-002 按鈕文字與送出按鈕標籤已翻譯');
+  check(han.test(after.placeholder), 'FNR-002 輸入框提示文字已翻譯');
+  check(!/Need more help|Thanks for reading/.test(after.mixed), 'FNR-002 散落在區塊之間的文字已翻譯');
+  check(after.untranslated.length === 0, `FNR-008 沒有整句留下英文的段落（${after.untranslated.length} 段）`);
+  await page.click('#like');
+  check(await page.evaluate(() => window.likes) === 1, 'RLR-004 翻譯期間段落中的按鈕仍可使用');
 
   await send('ltt/restore-page');
   // 截整頁圖時 Chromium 會在 textarea 加上空的 style=""，與本系統無關，比對前移除
@@ -162,7 +178,7 @@ try {
   }
   check(restoredBody === originalBody, 'FNR-005 還原後內容與原本完全一致');
   await page.click('#like');
-  check(await page.evaluate(() => window.likes) === 1, 'RLR-004 還原後按鈕的事件仍有效');
+  check(await page.evaluate(() => window.likes) === 2, 'RLR-004 還原後按鈕的事件仍有效');
 
   // ---- 翻譯快取：再翻一次（FNR-011、PER-003） ----
   // 上次譯文與原文相同的段落不會快取（可能是 LLM 沒有翻譯），會重新送出；其餘段落應直接使用快取

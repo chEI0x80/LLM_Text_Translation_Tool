@@ -12,18 +12,23 @@ import { MSG, PORT_NAME } from '../shared/messages.js';
 import { loadSettings, isConfigured } from '../shared/settings.js';
 import { getProvider } from '../shared/providers.js';
 import { injectContentScript } from '../shared/inject.js';
-import { takeBatch, createLimiter } from './scheduler.js';
+import { takeBatch, createLimiter, createStaggeredLimiter } from './scheduler.js';
 import { translateTexts, listModels } from './llm-client.js';
 import { TranslationCache, cacheKey } from './cache.js';
+import { looksUntranslated } from './quality.js';
+import { ParseError } from './response-parser.js';
 
 /**
  * PER-004：同時請求數依服務而定（見 shared/providers.js）。
  * 同一個上限值共用一個排程器，所以多個分頁同時翻譯時也不會超過上限。
  */
 const limiters = new Map();
-function limiterFor(concurrency) {
-  if (!limiters.has(concurrency)) limiters.set(concurrency, createLimiter(concurrency));
-  return limiters.get(concurrency);
+function limiterFor({ concurrency, stagger = false }) {
+  const key = `${concurrency}:${stagger}`;
+  if (!limiters.has(key)) {
+    limiters.set(key, stagger ? createStaggeredLimiter(concurrency) : createLimiter(concurrency));
+  }
+  return limiters.get(key);
 }
 const cache = new TranslationCache(chrome.storage.local);
 const NOT_CONFIGURED = '尚未設定 LLM 服務，請到設定頁設定';
@@ -35,13 +40,16 @@ const MAX_SELECTION_CHARS = 4000;
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== PORT_NAME) return;
   // 每個分頁一個連線，連線上有自己的待翻譯佇列
-  const session = { port, alive: true, pending: [], scheduled: false };
+  const session = { port, alive: true, pending: [], scheduled: false, chain: Promise.resolve() };
   port.onDisconnect.addListener(() => {
     session.alive = false; // 使用者已還原或關閉分頁：佇列中的段落不再翻譯
     session.pending.length = 0;
   });
   port.onMessage.addListener((msg) => {
-    if (msg.type === MSG.TRANSLATE_SEGMENTS) handleSegments(session, msg);
+    // 依收到的順序處理（讀設定、查快取都是非同步），段落才會依閱讀順序排進佇列
+    if (msg.type === MSG.TRANSLATE_SEGMENTS) {
+      session.chain = session.chain.then(() => handleSegments(session, msg)).catch(() => {});
+    }
   });
 });
 
@@ -100,22 +108,25 @@ function pump(session) {
   if (session.scheduled || session.pending.length === 0) return;
   session.scheduled = true;
   const { provider } = session.pending[0].job;
-  limiterFor(provider.concurrency)(async () => {
+  limiterFor(provider)(async (ready = () => {}) => {
     session.scheduled = false;
     if (!session.alive || session.pending.length === 0) return;
     const { job } = session.pending[0];
     const batch = takeBatch(session.pending, job.provider.batch, (s) => s.job.group === job.group);
     pump(session); // 剩下的段落排入下一輪；等待期間新送來的段落也會一起取出
-    await translateBatch(session, batch, job);
+    await translateBatch(session, batch, job, ready);
   });
 }
 
 /** 翻譯一批段落並回傳結果；某一批失敗不影響其他批（RLR-002） */
-async function translateBatch(session, batch, { settings, context, provider }) {
+async function translateBatch(session, batch, { settings, context, provider }, ready = () => {}) {
   const send = (msg) => sendTo(session, msg);
-  // PER-001：串流模式下每段譯文完成就先送回頁面，不等整批
+  const untranslated = (i, text) => looksUntranslated(batch[i].text, text, context.targetLang);
+  // PER-001：串流模式下每段譯文完成就先送回頁面，不等整批；看起來沒有翻譯的段落先不顯示，稍後重新翻譯
   const shown = new Map();
   const onSegment = (i, text) => {
+    ready(); // 已開始收到譯文：錯開送出的排程器可以送出下一個請求
+    if (untranslated(i, text)) return;
     shown.set(i, text);
     send({ type: MSG.BATCH_RESULT, results: [{ id: batch[i].id, text }] });
   };
@@ -125,12 +136,51 @@ async function translateBatch(session, batch, { settings, context, provider }) {
       { stream: provider.stream, onSegment });
     // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
     const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
+    await retryUntranslated(settings, context, batch, final, (i) => !shown.has(i) && untranslated(i, final[i]));
     results = batch.map((s, i) => ({ id: s.id, text: final[i] })).filter((_, i) => !shown.has(i));
     writeCache(cacheablePairs(batch, final));
   } catch (e) {
-    results = batch.filter((_, i) => !shown.has(i)).map((s) => ({ id: s.id, error: e.message }));
+    const rest = batch.map((_, i) => i).filter((i) => !shown.has(i));
+    results = e instanceof ParseError && rest.length > 1 && session.alive
+      ? await translateOneByOne(settings, context, batch, rest)
+      : rest.map((i) => ({ id: batch[i].id, error: e.message }));
   }
   if (results.length > 0) send({ type: MSG.BATCH_RESULT, results });
+}
+
+/**
+ * RLR-003：LLM 多次回傳段落數不符（例如把一段拆成兩段）時，整批改為一段一段翻譯，
+ * 避免整批留下原文；單段仍失敗時才回報錯誤。
+ */
+async function translateOneByOne(settings, context, batch, indexes) {
+  const results = [];
+  const pairs = [];
+  for (const i of indexes) {
+    try {
+      const [text] = await translateTexts(settings, [batch[i].text], context, { retries: 1 });
+      results.push({ id: batch[i].id, text });
+      pairs.push([batch[i], text]);
+    } catch (err) {
+      results.push({ id: batch[i].id, error: err.message });
+    }
+  }
+  writeCache(cacheablePairs(pairs.map(([s]) => s), pairs.map(([, t]) => t)));
+  return results;
+}
+
+/**
+ * LLM 把整句原文原樣回傳的段落，以「一定要翻譯」的提示詞再翻譯一次（整批合併成一個請求）。
+ * 重新翻譯失敗時保留第一次的結果。
+ */
+async function retryUntranslated(settings, context, batch, final, needsRetry) {
+  const indexes = final.map((_, i) => i).filter(needsRetry);
+  if (indexes.length === 0) return;
+  try {
+    const again = await translateTexts(settings, indexes.map((i) => batch[i].text), { ...context, insist: true });
+    indexes.forEach((i, k) => { final[i] = again[k]; });
+  } catch {
+    // 保留第一次的結果
+  }
 }
 
 /** 快取讀寫失敗時視為沒有快取，翻譯照常進行 */
@@ -189,7 +239,7 @@ async function translateSelection({ text, targetLang }) {
   const [hit] = await readCache([key]);
   if (hit !== undefined) return { ok: true, text: hit, cached: true };
   try {
-    const [translated] = await limiterFor(getProvider(settings).concurrency)(() => translateTexts(settings, [source], context));
+    const [translated] = await limiterFor(getProvider(settings))(() => translateTexts(settings, [source], context));
     writeCache(cacheablePairs([{ key, text: source }], [translated]));
     return { ok: true, text: translated };
   } catch (e) {

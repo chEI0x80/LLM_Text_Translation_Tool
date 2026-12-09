@@ -17,6 +17,12 @@ export class OriginalStore {
   constructor() {
     /** @type {Map<Element, Node[]>} */
     this.originals = new Map();
+    /** 譯文中重複使用的行內元素（連結、按鈕）與其原本的子節點 @type {Map<Element, Node[]>} */
+    this.inner = new Map();
+    /** 表單元素被翻譯的屬性（按鈕標籤、提示文字）@type {Map<Element, {name: string, value: string}>} */
+    this.attrs = new Map();
+    /** 原文純文字，供原文提示框使用 @type {Map<Element, string>} */
+    this.texts = new Map();
     /** 所有被標記過狀態的區塊（含等待中、失敗的） */
     this.marked = new Set();
   }
@@ -26,13 +32,30 @@ export class OriginalStore {
     this.marked.add(block);
   }
 
-  /** 保存原文後覆蓋：apply 負責寫入譯文 */
+  /**
+   * 保存原文後覆蓋：apply 負責寫入譯文，可回傳被移動的行內元素與其原本的子節點（renderTranslation 的回傳值）
+   */
   replace(block, apply) {
     if (!this.originals.has(block)) {
       this.originals.set(block, Array.from(block.childNodes));
+      this.texts.set(block, block.textContent.replace(/\s+/g, ' ').trim());
     }
-    apply(block);
+    const moved = apply(block);
+    if (moved) {
+      for (const [el, children] of moved) if (!this.inner.has(el)) this.inner.set(el, children);
+    }
     this.mark(block, BLOCK_STATE.TRANSLATED);
+  }
+
+  /** 翻譯表單元素的屬性（按鈕標籤、提示文字），保存原本的值 */
+  replaceAttr(el, name, value) {
+    if (!this.attrs.has(el)) {
+      const original = el.getAttribute(name);
+      this.attrs.set(el, { name, value: original });
+      this.texts.set(el, original.replace(/\s+/g, ' ').trim());
+    }
+    el.setAttribute(name, value);
+    this.mark(el, BLOCK_STATE.TRANSLATED);
   }
 
   /** 把所有區塊還原成原文，並清除狀態標記 */
@@ -40,21 +63,28 @@ export class OriginalStore {
     for (const [block, nodes] of this.originals) {
       block.replaceChildren(...nodes);
     }
+    for (const [el, nodes] of this.inner) {
+      el.replaceChildren(...nodes);
+    }
+    for (const [el, { name, value }] of this.attrs) {
+      el.setAttribute(name, value);
+    }
     for (const block of this.marked) {
       block.removeAttribute(STATE_ATTR);
     }
     this.originals.clear();
+    this.inner.clear();
+    this.attrs.clear();
+    this.texts.clear();
     this.marked.clear();
   }
 
   /** 已翻譯區塊的原文（純文字、合併空白），供原文提示框使用（FNR-013） */
   originalText(block) {
-    const nodes = this.originals.get(block);
-    if (!nodes) return null;
-    return nodes.map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim();
+    return this.texts.get(block) ?? null;
   }
 
   get translatedCount() {
-    return this.originals.size;
+    return this.originals.size + this.attrs.size;
   }
 }

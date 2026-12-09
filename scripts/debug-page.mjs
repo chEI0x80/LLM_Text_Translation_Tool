@@ -4,6 +4,9 @@
  *
  *   node scripts/debug-page.mjs <網址>
  *   node scripts/debug-page.mjs nature        （自動挑一篇 Nature 文章）
+ *
+ * 預設只翻譯第一個畫面（含預先翻譯）；設定環境變數 DEBUG_FULL_SCROLL=1 時捲動整頁。
+ * 另外列出畫面上方三個畫面高度內「仍是英文、且不在任何翻譯單位中」的文字（擷取漏掉的部分）。
  */
 import { chromium } from 'playwright';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -75,11 +78,13 @@ const settle = async () => {
 };
 const t0 = Date.now();
 let status = await settle();
-// 捲動整頁
-const height = await page.evaluate(() => document.body.scrollHeight);
-for (let y = 0; y < height; y += 800) {
-  await page.evaluate((yy) => window.scrollTo(0, yy), y);
-  status = await settle();
+if (process.env.DEBUG_FULL_SCROLL) {
+  const height = await page.evaluate(() => document.body.scrollHeight);
+  for (let y = 0; y < height; y += 800) {
+    await page.evaluate((yy) => window.scrollTo(0, yy), y);
+    status = await settle();
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
 }
 console.log(`完成 ${((Date.now() - t0) / 1000).toFixed(1)} 秒`, status);
 
@@ -94,6 +99,25 @@ const report = await page.evaluate(() => {
     examples: unchanged.slice(0, 12).map((b) => `<${b.tagName}> ${b.textContent.trim().slice(0, 110)}`),
     goodExamples: blocks.filter((b) => han.test(b.textContent)).slice(0, 5).map((b) => b.textContent.trim().slice(0, 80)),
   };
+});
+// 擷取漏掉的文字：看得到、含英文單字，但不在任何翻譯單位中
+report.missed = await page.evaluate(() => {
+  const limit = window.innerHeight * 3;
+  const out = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n.nodeValue.replace(/\s+/g, ' ').trim();
+    const el = n.parentElement;
+    if (!/[a-z]{3}/i.test(text) || !el || el.closest('[data-ltt-state], [data-ltt-ui], script, style, noscript')) continue;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.height === 0 || rect.top > limit) continue;
+    const skip = el.closest('code, pre, svg, math, textarea, [translate="no"], .notranslate, [contenteditable="true"], [aria-hidden="true"]');
+    const chain = [];
+    for (let e = el; e && e !== document.body && chain.length < 4; e = e.parentElement) chain.push(e.tagName.toLowerCase());
+    out.push(`${skip ? `[刻意排除:${skip.tagName.toLowerCase()}]` : '[漏掉]'} ${chain.join('<')}  "${text.slice(0, 70)}"`);
+  }
+  return { count: out.length, examples: out.slice(0, 25) };
 });
 console.log(JSON.stringify(report, null, 2));
 await page.screenshot({ path: join(root, 'test-results', 'debug-page.png') });

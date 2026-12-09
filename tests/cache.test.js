@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { TranslationCache, cacheKey, CACHE_STORAGE_KEY } from '../extension/src/background/cache.js';
+import { TranslationCache, cacheKey, CACHE_STORAGE_KEY, MAX_AGE_MS } from '../extension/src/background/cache.js';
 
 /** 模擬 chrome.storage.local */
 function fakeStorage(initial = {}) {
@@ -84,5 +84,48 @@ describe('TranslationCache（FNR-011、IIR-006）', () => {
     const cache = new TranslationCache(storage);
     await Promise.all([cache.getMany(['a']), cache.getMany(['b']), cache.size()]);
     expect(storage.get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('30 天未使用的譯文自動刪除（IIR-006）', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('超過 30 天沒有讀取的譯文，在下次讀寫快取時刪除；期間讀取過的會延長', async () => {
+    let now = 0;
+    const storage = fakeStorage();
+    const cache = new TranslationCache(storage, { now: () => now });
+    await cache.setMany([['old', '舊'], ['used', '常用']]);
+    now = 20 * DAY;
+    expect(await cache.getMany(['used'])).toEqual(['常用']); // 第 20 天讀過：重新計算 30 天
+    now = 31 * DAY;
+    expect(await cache.getMany(['old', 'used'])).toEqual([undefined, '常用']);
+    expect(await cache.size()).toBe(1);
+  });
+
+  it('保存使用時間，重新載入後照樣判斷是否過期', async () => {
+    let now = 1000;
+    const storage = fakeStorage();
+    const first = new TranslationCache(storage, { now: () => now });
+    await first.setMany([['k', '譯文']]);
+    await first.flush();
+    expect(storage.data[CACHE_STORAGE_KEY]).toEqual([['k', '譯文', 1000]]);
+    now = 1000 + MAX_AGE_MS + 1;
+    const second = new TranslationCache(storage, { now: () => now });
+    expect(await second.size()).toBe(0);
+  });
+
+  it('舊版沒有使用時間的資料視為剛使用過，30 天後才過期', async () => {
+    let now = 5 * DAY;
+    const storage = fakeStorage({ [CACHE_STORAGE_KEY]: [['k', '譯文']] });
+    const cache = new TranslationCache(storage, { now: () => now });
+    expect(await cache.getMany(['k'])).toEqual(['譯文']);
+    now += MAX_AGE_MS + 1;
+    expect(await cache.size()).toBe(0);
+  });
+
+  it('同時保留筆數上限：超過上限時刪除最久沒用到的', async () => {
+    const cache = new TranslationCache(fakeStorage(), { maxEntries: 2, now: () => 0 });
+    await cache.setMany([['a', '1'], ['b', '2'], ['c', '3']]);
+    expect(await cache.getMany(['a', 'b', 'c'])).toEqual([undefined, '2', '3']);
   });
 });

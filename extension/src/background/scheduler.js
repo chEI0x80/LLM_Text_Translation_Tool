@@ -51,6 +51,45 @@ export function takeBatch(queue, { maxSegments, maxChars } = DEFAULT_BATCH, belo
 }
 
 /**
+ * 錯開送出的排程器（自架伺服器用）：同時最多 limit 個工作，但前一個工作呼叫 ready()
+ * （開始收到譯文）之前，不會開始下一個。
+ * 伺服器同時處理兩個請求時整體較快（實測每段 3.9 → 3.2 秒），但同時讀提示詞會讓第一段變慢；
+ * 錯開後第一段仍能盡快出現，下一批讀提示詞的時間則與前一批產生譯文的時間重疊。
+ * 工作結束（成功或失敗）時也視為 ready。
+ * @returns {(task: (ready: () => void) => Promise<any>) => Promise<any>}
+ */
+export function createStaggeredLimiter(limit) {
+  let active = 0;
+  let starting = 0; // 已開始、但還沒收到譯文的工作數
+  const queue = [];
+  const next = () => {
+    if (active >= limit || starting > 0 || queue.length === 0) return;
+    active++;
+    starting++;
+    const { task, resolve, reject } = queue.shift();
+    let warmed = false;
+    const ready = () => {
+      if (warmed) return;
+      warmed = true;
+      starting--;
+      next();
+    };
+    Promise.resolve()
+      .then(() => task(ready))
+      .then(resolve, reject)
+      .finally(() => {
+        active--;
+        ready();
+        next();
+      });
+  };
+  return (task) => new Promise((resolve, reject) => {
+    queue.push({ task, resolve, reject });
+    next();
+  });
+}
+
+/**
  * 建立限制同時執行數的排程器。工作依送入順序（先進先出）執行，
  * 所以畫面上先出現的段落會先翻譯。
  * @returns {(task: () => Promise<any>) => Promise<any>}

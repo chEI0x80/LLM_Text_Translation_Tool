@@ -95,7 +95,7 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     expect(received.flatMap((m) => m.results)).toHaveLength(2);
   });
 
-  it('自架伺服器：等上一批回覆後才送下一批（PER-004）', async () => {
+  it('自架伺服器：上一個請求還沒收到譯文前，不送出下一個請求（PER-004）', async () => {
     let active = 0;
     let peak = 0;
     llmFetch.mockImplementation(async (url, init) => {
@@ -174,6 +174,40 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     release();
     await new Promise((r) => setTimeout(r, 50));
     expect(llmCalls()).toHaveLength(1);
+  });
+
+  it('LLM 把整句原文原樣回傳時，以更明確的指示重新翻譯一次', async () => {
+    llmFetch.mockImplementationOnce(async (_url, init) => {
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const content = JSON.stringify(texts.map((t) => (t.startsWith('Copyright') ? t : `譯:${t}`)));
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    });
+    const received = await translate(['Copyright 2026. All rights reserved.', 'Fresh line']);
+    expect(llmCalls()).toHaveLength(2);
+    const retry = JSON.parse(llmCalls()[1][1].body).messages;
+    expect(retry[0].content).toContain('returned untranslated last time');
+    expect(JSON.parse(retry[1].content)).toEqual(['Copyright 2026. All rights reserved.']);
+    expect(received.flatMap((m) => m.results)).toContainEqual({ id: 0, text: '譯:Copyright 2026. All rights reserved.' });
+  });
+
+  it('多次回傳段落數不符時，改為一段一段翻譯（RLR-003）', async () => {
+    // 多段的請求一律多回一段（重試也一樣），單段的請求正常
+    llmFetch.mockImplementation(async (_url, init) => {
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      if (texts.length === 1) return llmReply(init);
+      const content = JSON.stringify([...texts.map((t) => `譯:${t}`), 'extra']);
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    });
+    try {
+      const received = await translate(['Split one', 'Split two', 'Split three']);
+      const results = received.flatMap((m) => m.results);
+      expect(results).toEqual(expect.arrayContaining([
+        { id: 0, text: '譯:Split one' }, { id: 1, text: '譯:Split two' }, { id: 2, text: '譯:Split three' },
+      ]));
+      expect(results.some((r) => r.error)).toBe(false);
+    } finally {
+      llmFetch.mockImplementation(async (_url, init) => llmReply(init));
+    }
   });
 
   it('換翻譯風格後重新翻譯', async () => {
