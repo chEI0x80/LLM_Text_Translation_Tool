@@ -59,6 +59,10 @@ table([
     ("D12", "原文提示框與選取翻譯視窗放在 Shadow DOM 中", "不受網頁 CSS 影響，也不會被文字擷取器當成段落翻譯", "FNR-013、FNR-017"),
     ("D13", "以 MutationObserver 偵測新內容，再重新擷取尚未處理的區塊", "沿用同一套擷取規則；本系統自己造成的變動（覆蓋譯文、浮動元件）不觸發", "FNR-012"),
     ("D14", "自架伺服器使用串流回應，每段譯文完成即顯示", "整批完成才顯示時第一段要等 30 秒以上；串流後第一段約 5～7 秒，之後約每 3 秒一段，比閱讀一段的時間短，讀者幾乎不必等待", "PER-001"),
+    ("D15", "送出節奏由 Content Script 控制：畫面優先、維持固定的等待段數、閱讀時預先翻譯下方內容",
+     "實測伺服器連續翻譯 200 段速度穩定（每段 3.5～4.3 秒），體感變慢是因為第一個畫面翻完後伺服器閒置、快速捲動時捲過的段落排在前面；只有網頁端知道段落位置", "PER-001、FNR-010"),
+    ("D16", "Background 以分頁為單位排隊，請求進行中送來的段落合併成下一個請求",
+     "捲動時每 150 毫秒就可能送來只有一個標題的訊息，各自送出時每個請求都要重新讀提示詞（實測 43 段拆成 18 個請求）", "FNR-007"),
 ], [1.2, 5.0, 6.8, 3.0], ["編號", "決策", "理由", "相關需求"], size=10)
 h(2, "2.3. 檔案結構")
 table([
@@ -68,7 +72,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（14 個檔案、106 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（14 個檔案、115 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -110,6 +114,11 @@ para("main.js 保存頁面狀態：是否啟用（active）、等待譯文的段
      "translatePage() 擷取所有區塊並交給頁面監聽器，監聽器送來段落時才轉成佔位符文字、標記為 pending，經 port 送給 Background。"
      "收到 BATCH_RESULT 時依 id 找回區塊，渲染譯文或標記失敗。port 中斷時（Background 被瀏覽器回收）把等待中的段落標記為失敗，"
      "下次送出時重新連線；有等待中的段落時每 20 秒送一次 ping，避免 Background 閒置被回收。")
+para("送出節奏（D15）：監聽器送來的段落先放入等待清單（waiting），由 fill() 依空位送出。已送出、等待譯文的段落維持在"
+     "服務設定的 flow.inFlight 段以內（自架伺服器 24 段，比一批略多，伺服器翻完一批時下一批已在排隊）。有空位時先依"
+     "sortByViewportPriority() 送出畫面上的段落，其次畫面下方由近到遠，已捲過的最後；等待清單送完後，再以 takeAhead() "
+     "預先送出畫面下方 flow.readAheadScreens 個畫面（自架伺服器 3 個）內的段落。每收到一則 BATCH_RESULT 就再執行一次 fill()，"
+     "所以讀者閱讀時伺服器持續翻譯接下來的內容，但不會把長頁面全部翻完。")
 para("翻譯模式開啟時另外啟動 DomWatcher（FNR-012）與 HoverOriginal（FNR-013，可在設定頁關閉）；"
      "DomWatcher 通知有新內容時，重新執行 collectBlocks() 並只把尚未交給頁面監聽器的區塊（以 WeakSet 記錄）加入監聽，"
      "總段數同時增加。還原時兩者一併停止。收到 SHOW_SELECTION 時呼叫選取文字翻譯（3.2.7 節），不論頁面是否在翻譯模式。")
@@ -139,7 +148,9 @@ para("OriginalStore 以 Map 保存「區塊 → 原始子節點陣列」。repla
      "mark() 以 data-ltt-state 屬性標記 pending／translated／error，restoreAll() 放回所有原始節點並移除標記。")
 h(3, "3.2.5. 頁面監聽器（page-monitor.js）")
 para("ViewportQueue 以 IntersectionObserver 監聽所有區塊，rootMargin 為 '100% 0px 100% 0px'（畫面上下各多一個畫面高度）。"
-     "區塊進入範圍時加入佇列並停止監聽該區塊（每段只送一次），150 毫秒內進入的段落依文件順序合併後呼叫 onFlush，減少請求次數。")
+     "區塊進入範圍時加入佇列並停止監聽該區塊（每段只送一次），150 毫秒內進入的段落依文件順序合併後呼叫 onFlush。"
+     "尚未送出的區塊記錄在 watching 集合；takeAhead(limit, screens) 依元素位置取出畫面下方指定距離內的區塊（高度為 0 的隱藏元素除外），"
+     "取出的區塊停止監聽，之後進入畫面也不會重複送出。sortByViewportPriority() 依區塊與畫面的相對位置排序（3.2.1 節）。")
 para("DomWatcher 以 MutationObserver 監聽 body 的子節點變動（FNR-012）。新增的元素或非空白文字才算變動；"
      "變動發生在已標記 data-ltt-state 的區塊內（覆蓋譯文）或浮動元件內時忽略。400 毫秒內的多次變動合併成一次通知。")
 h(3, "3.2.6. 原文提示（hover-original.js）")
@@ -162,6 +173,9 @@ para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快�
      "所有分頁、所有捲動送來的請求共用同一個上限，依送入順序（FIFO）執行，所以畫面上方的段落先翻譯。"
      "自架伺服器使用串流回應：LLM 用戶端每解析出一段譯文就呼叫 onSegment，Background 立即以只含該段的 BATCH_RESULT 回傳（D14）；"
      "整批完成後再寫入快取並回傳尚未送出的段落。每一批獨立處理，某一批失敗只影響該批尚未顯示的段落（RLR-002）。")
+para("排隊合併（D16）：每個 port（分頁）有自己的待翻譯佇列。未命中快取的段落放入佇列後呼叫 pump()：每個分頁在排程器中"
+     "最多只有一個等待中的工作，輪到時才以 takeBatch() 從佇列前端取出不超過批次上限、且翻譯條件（服務、模型、目標語言、"
+     "頁面標題、風格、術語表）相同的段落。請求進行中送來的零碎段落因此會併入下一個請求。port 中斷（還原或關閉分頁）時清空佇列。")
 para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 LLM 翻譯選取的文字」（只在有選取文字時出現）。"
      "點選後瀏覽器授予 activeTab 權限，Background 注入 Content Script 並送出 SHOW_SELECTION；"
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"
