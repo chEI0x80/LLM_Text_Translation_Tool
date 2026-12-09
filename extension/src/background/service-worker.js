@@ -42,6 +42,7 @@ chrome.runtime.onConnect.addListener((port) => {
   // 每個分頁一個連線，連線上有自己的待翻譯佇列
   const session = { port, alive: true, pending: [], scheduled: false, chain: Promise.resolve() };
   port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError; // 頁面進入上一頁快取時會帶錯誤訊息，讀取後 Chrome 才不會記錄為未處理的錯誤
     session.alive = false; // 使用者已還原或關閉分頁：佇列中的段落不再翻譯
     session.pending.length = 0;
   });

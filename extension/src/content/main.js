@@ -165,8 +165,10 @@ function ensurePort() {
     port = chrome.runtime.connect({ name: PORT_NAME });
     port.onMessage.addListener(onPortMessage);
     port.onDisconnect.addListener(() => {
-      // Background 被瀏覽器關閉或重新啟動：等待中的段落視為失敗，之後的段落會重新連線
+      // 讀取 lastError，否則 Chrome 會在擴充功能頁記錄「Unchecked runtime.lastError」
+      void chrome.runtime.lastError;
       port = null;
+      // Background 被瀏覽器關閉或重新啟動：等待中的段落視為失敗，之後的段落會重新連線
       failInFlight('與背景翻譯服務的連線中斷');
     });
   }
@@ -193,6 +195,24 @@ function onPortMessage(msg) {
   if (inFlight.size === 0) stopKeepAlive();
   fill();
 }
+
+/**
+ * 使用者按上一頁／下一頁時，頁面可能被暫存（back/forward cache）。Chrome 會關閉連線，
+ * 但回到頁面時本端收不到斷線事件，等待中的段落會一直等不到譯文。
+ * 所以離開時自己先斷線，把等待中的段落放回等待清單；回到這頁時重新連線送出。
+ */
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted || !port) return;
+  const p = port;
+  port = null;
+  p.disconnect(); // 自己呼叫 disconnect 不會觸發本端的 onDisconnect
+  waiting.push(...[...inFlight.values()].map((entry) => entry.block));
+  inFlight.clear();
+  stopKeepAlive();
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) fill();
+});
 
 function failInFlight(message) {
   for (const { block } of inFlight.values()) {

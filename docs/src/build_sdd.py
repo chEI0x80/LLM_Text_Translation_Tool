@@ -83,7 +83,7 @@ table([
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
     ("tests/", "Vitest 單元測試（15 個檔案、137 個測試）與測試頁 fixtures/sample.html", "—"),
-    ("scripts/", "e2e-smoke.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
+    ("scripts/", "e2e-smoke.mjs、e2e-bfcache.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
 page_break()
@@ -123,7 +123,9 @@ h(3, "3.2.1. 主控（main.js）")
 para("main.js 保存頁面狀態：是否啟用（active）、等待譯文的段落（inFlight：id → 區塊與行內元素）與計數（total、done、failed）。"
      "translatePage() 擷取所有區塊並交給頁面監聽器，監聽器送來段落時才轉成佔位符文字、標記為 pending，經 port 送給 Background。"
      "收到 BATCH_RESULT 時依 id 找回區塊，渲染譯文或標記失敗。port 中斷時（Background 被瀏覽器回收）把等待中的段落標記為失敗，"
-     "下次送出時重新連線；有等待中的段落時每 20 秒送一次 ping，避免 Background 閒置被回收。")
+     "下次送出時重新連線；有等待中的段落時每 20 秒送一次 ping，避免 Background 閒置被回收。"
+     "使用者按上一頁／下一頁時頁面可能被暫存（back/forward cache），Chrome 會關閉連線，但回到頁面時本端收不到斷線事件；"
+     "所以在 pagehide 時主動斷線並把等待中的段落放回等待清單，pageshow 時重新連線送出（RLR-001）。")
 para("送出節奏（D15）：監聽器送來的段落先放入等待清單（waiting），由 fill() 依空位送出。已送出、等待譯文的段落維持在"
      "服務設定的 flow.inFlight 段以內（自架伺服器 36 段，比一批略多，伺服器翻完一批時下一批已在排隊）。有空位時先依"
      "sortByViewportPriority() 送出畫面上的段落，其次畫面下方由近到遠，已捲過的最後；等待清單送完後，再以 takeAhead() "
