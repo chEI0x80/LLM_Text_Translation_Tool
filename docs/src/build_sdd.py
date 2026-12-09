@@ -52,7 +52,7 @@ table([
     ("D5", "覆蓋前保存原始節點，還原時放回原節點", "還原後與原頁面完全相同，網頁原有的事件監聽仍有效", "FNR-005、RLR-004"),
     ("D6", "Content Script 與 Background 以 port 長連線溝通", "捲動時會多次送出段落、Background 逐批回傳，單次訊息無法做到", "IIR-003、IIR-004"),
     ("D7", "只翻譯畫面附近的段落（IntersectionObserver）", "長頁面不必一次全部翻譯，第一畫面較快出現，也節省 LLM 用量", "FNR-010、PER-001"),
-    ("D8", "批次大小與同時請求數依服務調整", "Gemini 每分鐘請求數有限 → 大批次、同時 3 個；自架伺服器同時處理多個請求會互相拖慢 → 一次 1 個，依閱讀順序翻譯", "FNR-007、PER-004"),
+    ("D8", "批次大小與同時請求數依服務調整", "Gemini 每分鐘請求數有限 → 大批次、同時 3 個；自架伺服器同時處理多個請求會互相拖慢 → 錯開送出、最多 2 個，依閱讀順序翻譯", "FNR-007、PER-004"),
     ("D9", "採用 OpenAI 相容 API，並提供服務預設", "同一份程式可接自架伺服器、Gemini 與其他服務，互為備援", "EIR-004、DIC-003"),
     ("D10", "金鑰防呆分兩層：設定頁與 LLM 用戶端", "設定頁擋住錯誤設定；就算設定被繞過，用戶端也不會把 Google 金鑰送到其他伺服器", "SFR-004"),
     ("D11", "快取鍵包含服務網址、翻譯風格與該段用到的術語", "換服務、風格或修改相關術語後自動重新翻譯，不會顯示過期的譯文；無關的術語不影響既有快取", "FNR-011、FNR-015、FNR-016"),
@@ -61,6 +61,16 @@ table([
     ("D14", "自架伺服器使用串流回應，每段譯文完成即顯示", "整批完成才顯示時第一段要等 30 秒以上；串流後第一段約 5～7 秒，之後約每 3 秒一段，比閱讀一段的時間短，讀者幾乎不必等待", "PER-001"),
     ("D15", "送出節奏由 Content Script 控制：畫面優先、維持固定的等待段數、閱讀時預先翻譯下方內容",
      "實測伺服器連續翻譯 200 段速度穩定（每段 3.5～4.3 秒），體感變慢是因為第一個畫面翻完後伺服器閒置、快速捲動時捲過的段落排在前面；只有網頁端知道段落位置", "PER-001、FNR-010"),
+    ("D21", "自架伺服器錯開送出，最多同時 2 個請求",
+     "同時送出會讓兩個請求一起讀提示詞，第一段譯文變慢；等前一個開始產生譯文才送下一個，兼顧第一段速度與整體速度", "PER-001、PER-004"),
+    ("D17", "容器中散落的文字與行內元素也作為翻譯單位，需要時包進 <span>",
+     "選單、卡片中區塊旁的連結與文字原本不會被擷取，造成畫面留下原文；包裝只在有散落文字時進行，還原時拆除", "FNR-002"),
+    ("D18", "按鈕與連結在譯文中使用原本的元素，不使用複製",
+     "複製的元素沒有網頁綁定的事件，翻譯期間按鈕會失效；改用原元素後仍可使用，還原時放回原本的子節點", "FNR-004、RLR-004"),
+    ("D19", "原樣回傳的譯文以更明確的提示詞重新翻譯一次",
+     "實測 LLM 偶爾整句不翻（例如版權聲明），每次結果不同；只針對多個英文單字的段落，避免品牌名稱造成多餘請求", "FNR-008"),
+    ("D20", "快取同時以 3,000 筆上限與 30 天未使用自動刪除管理",
+     "常用的譯文保留，很久沒看的網頁自動清除，不會無限堆積", "IIR-006"),
     ("D16", "Background 以分頁為單位排隊，請求進行中送來的段落合併成下一個請求",
      "捲動時每 150 毫秒就可能送來只有一個標題的訊息，各自送出時每個請求都要重新讀提示詞（實測 43 段拆成 18 個請求）", "FNR-007"),
 ], [1.2, 5.0, 6.8, 3.0], ["編號", "決策", "理由", "相關需求"], size=10)
@@ -70,9 +80,9 @@ table([
     ("extension/src/popup/", "popup.html／css／js", "UI 1.1.1"),
     ("extension/src/options/", "options.html／css／js、preferences.js", "UI 1.1.2"),
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
-    ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js", "BGS 1.3"),
+    ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（14 個檔案、115 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（15 個檔案、137 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -115,7 +125,7 @@ para("main.js 保存頁面狀態：是否啟用（active）、等待譯文的段
      "收到 BATCH_RESULT 時依 id 找回區塊，渲染譯文或標記失敗。port 中斷時（Background 被瀏覽器回收）把等待中的段落標記為失敗，"
      "下次送出時重新連線；有等待中的段落時每 20 秒送一次 ping，避免 Background 閒置被回收。")
 para("送出節奏（D15）：監聽器送來的段落先放入等待清單（waiting），由 fill() 依空位送出。已送出、等待譯文的段落維持在"
-     "服務設定的 flow.inFlight 段以內（自架伺服器 24 段，比一批略多，伺服器翻完一批時下一批已在排隊）。有空位時先依"
+     "服務設定的 flow.inFlight 段以內（自架伺服器 36 段，比一批略多，伺服器翻完一批時下一批已在排隊）。有空位時先依"
      "sortByViewportPriority() 送出畫面上的段落，其次畫面下方由近到遠，已捲過的最後；等待清單送完後，再以 takeAhead() "
      "預先送出畫面下方 flow.readAheadScreens 個畫面（自架伺服器 3 個）內的段落。每收到一則 BATCH_RESULT 就再執行一次 fill()，"
      "所以讀者閱讀時伺服器持續翻譯接下來的內容，但不會把長頁面全部翻完。")
@@ -124,14 +134,17 @@ para("翻譯模式開啟時另外啟動 DomWatcher（FNR-012）與 HoverOriginal
      "總段數同時增加。還原時兩者一併停止。收到 SHOW_SELECTION 時呼叫選取文字翻譯（3.2.7 節），不論頁面是否在翻譯模式。")
 h(3, "3.2.2. 文字擷取器（extractor.js）")
 para("collectBlocks(root) 由上而下遞迴走訪 DOM：一個非行內元素若其內容只有文字與行內元素，就整個作為一個翻譯單位；"
-     "否則繼續往子元素找（例如外層 div 含有段落時，取內層段落）。下列內容不翻譯：")
+     "否則繼續往子元素找（例如外層 div 含有段落時，取內層段落）。同一個容器中同時有區塊與散落的文字、行內元素時"
+     "（選單、卡片常見），連續的文字與行內元素視為一段：只有元素時各自翻譯，有散落文字時包進帶 data-ltt-wrap 的 <span>，"
+     "還原時以 unwrapAll() 拆除（D17）。按鈕與下拉選單選項的文字要翻譯；表單元素只翻譯按鈕標籤（type=button／submit／reset 的 value）"
+     "與輸入框提示文字（placeholder），以元素本身作為翻譯單位，文字欄位與密碼欄位的內容一律不讀取（SFR-002）。下列內容不翻譯：")
 bullets([
-    "SKIP_TAGS：script、style、pre、code、textarea、input、select、button、svg、math、iframe、video 等。",
-    "contenteditable、translate=\"no\"、hidden／aria-hidden、display:none 的元素。",
+    "SKIP_TAGS：script、style、pre、code、textarea、input（屬性另外處理）、svg、math、iframe、video 等。",
+    "contenteditable、translate=\"no\"、hidden／aria-hidden、display:none 的元素（以 checkVisibility() 判斷；display:contents 的容器本身沒有外框，不視為隱藏，由子元素判斷）。",
     "只有數字、符號或空白的區塊，以及已有 data-ltt-state 標記（已處理）的區塊。",
 ])
 para("toSegment(block) 將區塊轉成佔位符文字：INLINE_TAGS（a、b、strong、em、span 等）轉成成對標記 <n>…</n>，"
-     "ATOMIC_TAGS（code、br、img、button 等不翻譯的行內元素）轉成 <n/>，並回傳 inlineElements 陣列（編號 n 對應的原元素）。範例：")
+     "ATOMIC_TAGS（code、br、img、input、select 等不翻譯的行內元素）轉成 <n/>，並回傳 inlineElements 陣列（編號 n 對應的原元素）。範例：")
 code("""
 HTML ： <p>Run <code>npm test</code> or <a href="/docs">read the <b>docs</b></a>.</p>
 送出 ： Run <0/> or <1>read the <2>docs</2></1>.
@@ -139,13 +152,16 @@ HTML ： <p>Run <code>npm test</code> or <a href="/docs">read the <b>docs</b></a
 渲染 ： <p>執行 <code>npm test</code> 或<a href="/docs">閱讀<b>文件</b></a>。</p>
 """)
 h(3, "3.2.3. 譯文渲染器（renderer.js）")
-para("buildFragment(text, inlineElements) 依佔位符重建 DOM：成對標記以原元素的淺層複製（保留 href、class 等屬性）包住譯文，"
-     "<n/> 放回原元素的完整複製。LLM 調換佔位符順序時依編號放置；佔位符不成對或編號不存在時，"
-     "改以 stripPlaceholders() 去除標記後以純文字顯示（RLR-001），不會產生錯誤的 HTML 結構。")
+para("buildFragment(text, inlineElements) 依佔位符重建 DOM：成對標記直接使用原本的元素（清空內容後放入譯文），"
+     "<n/> 放回原本的元素，所以連結、按鈕的事件監聽與狀態在翻譯期間仍然有效（D18）；同一個佔位符出現第二次時才使用複製。"
+     "被重複使用的元素與其原本的子節點以 Map 回傳，交給原文管理器保存。LLM 調換佔位符順序時依編號放置；佔位符不成對或編號不存在時，"
+     "先把元素的內容放回，再以 stripPlaceholders() 去除標記後以純文字顯示（RLR-001），不會產生錯誤的 HTML 結構。")
 h(3, "3.2.4. 原文管理器（original-store.js）")
 para("OriginalStore 以 Map 保存「區塊 → 原始子節點陣列」。replace() 第一次覆蓋時把原始子節點移出保存（不是複製），"
      "所以還原時放回的是原本的節點，網頁綁定的事件監聽仍然有效；同一區塊覆蓋第二次時不會覆寫已保存的原文。"
-     "mark() 以 data-ltt-state 屬性標記 pending／translated／error，restoreAll() 放回所有原始節點並移除標記。")
+     "mark() 以 data-ltt-state 屬性標記 pending／translated／error，restoreAll() 放回所有原始節點並移除標記。"
+     "另外保存譯文中重複使用的行內元素原本的子節點、表單元素被翻譯的屬性原值（replaceAttr()），以及覆蓋前的原文純文字（供原文提示框使用），"
+     "還原時一併放回。")
 h(3, "3.2.5. 頁面監聽器（page-monitor.js）")
 para("ViewportQueue 以 IntersectionObserver 監聽所有區塊，rootMargin 為 '100% 0px 100% 0px'（畫面上下各多一個畫面高度）。"
      "區塊進入範圍時加入佇列並停止監聽該區塊（每段只送一次），150 毫秒內進入的段落依文件順序合併後呼叫 onFlush。"
@@ -169,7 +185,9 @@ h(2, "3.3. Background（BGS 1.3）")
 h(3, "3.3.1. 主控與排程器（service-worker.js、scheduler.js）")
 para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快取（3.3.4 節），命中的段落立即以一則 BATCH_RESULT 回傳；"
      "未命中的段落依目前服務的批次上限以 makeBatches() 分批，"
-     "每一批交給該服務的同時執行上限（createLimiter(concurrency)：自架伺服器 1，其他服務 3）執行；"
+     "每一批交給該服務的同時執行上限（createLimiter(concurrency)：其他服務 3）執行；自架伺服器使用 createStaggeredLimiter(2)："
+     "前一個請求開始收到譯文（呼叫 ready()）之後才送出下一個，最多同時 2 個。伺服器讀提示詞（約 7 秒）時，"
+     "另一個請求仍在產生譯文，譯文出現的間隔縮短，平均每段時間由約 4.6 秒降為約 3.0 秒（D21）；"
      "所有分頁、所有捲動送來的請求共用同一個上限，依送入順序（FIFO）執行，所以畫面上方的段落先翻譯。"
      "自架伺服器使用串流回應：LLM 用戶端每解析出一段譯文就呼叫 onSegment，Background 立即以只含該段的 BATCH_RESULT 回傳（D14）；"
      "整批完成後再寫入快取並回傳尚未送出的段落。每一批獨立處理，某一批失敗只影響該批尚未顯示的段落（RLR-002）。")
@@ -181,7 +199,7 @@ para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"
      "選取文字上限 4,000 字。")
 table([
-    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "8 段／1,200 字元", "一次 1 個請求、串流回應；每段完成即顯示"),
+    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "16 段／1,200 字元", "錯開送出最多 2 個、串流回應；每段完成即顯示"),
     ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數；同時 3 個"),
     ("自訂", "使用者輸入", "使用者輸入", "選填", "12 段／2,000 字元", "一般 OpenAI 相容服務的折衷值；同時 3 個"),
 ], [3.4, 1.8, 2.8, 1.4, 2.6, 4.0], ["服務", "網址", "模型", "金鑰", "批次上限", "理由"], size=10)
@@ -205,7 +223,7 @@ table([
 ], [4.4, 9.0, 2.6], ["情況", "處理", "類型"], size=10)
 h(3, "3.3.3. 回應解析器（response-parser.js）")
 para("parseTranslationArray(content, n) 先移除 <think>…</think> 思考內容與 ```json 程式碼框，再取出第一個 [ 到最後一個 ] 之間的文字解析為 JSON。"
-     "結果必須是長度為 n 的字串陣列，否則丟出 ParseError，由 LLM 用戶端重試（FNR-008）。")
+     "結果必須是長度為 n 的字串陣列，否則丟出 ParseError，由 LLM 用戶端重試（FNR-008）；重試後段落數仍不符時，Background 把尚未顯示的段落改為一段一段翻譯，避免整批留下原文（RLR-003）。")
 para("ArrayStreamParser 在串流時逐字掃描：略過開頭的思考內容與程式碼框後找到陣列的 [，"
      "每遇到一個完整的 JSON 字串（處理跳脫字元）就回報其索引與內容，遇到 ] 後停止。"
      "整批完成後仍以 parseTranslationArray 驗證段落數。")
@@ -214,11 +232,19 @@ para("cacheKey() 以 SHA-256 雜湊 [服務網址, 模型, 目標語言, 翻譯�
      "所以換服務、模型、風格或修改相關術語後會重新翻譯（FNR-011、D11）。TranslationCache 的設計：")
 bullets([
     "資料以 Map 保存於記憶體，依最近使用順序排列；第一次使用時才從 chrome.storage.local 的 translationCache 載入（IIR-006）。",
-    "讀取命中時把該筆移到最後；寫入後超過 3,000 筆時刪除最前面（最久未用）的譯文。",
+    "讀取命中時把該筆移到最後並更新最後使用時間；寫入後超過 3,000 筆時刪除最前面（最久未用）的譯文。",
+    "每次讀寫快取時，先刪除超過 30 天沒有使用的譯文（D20）；storage 中以 [鍵, 譯文, 最後使用時間] 保存，舊版沒有時間的資料視為剛使用過。",
     "寫入 storage 延遲 500 毫秒，短時間內的多次寫入合併成一次。",
     "譯文與原文完全相同時不快取（可能是 LLM 沒有翻譯），下次會重新翻譯。",
+    "清理在讀寫快取時進行，不需要背景計時器或額外權限；長期沒有使用擴充功能時資料也不會增加。",
     "命中的段落不經過 LLM，Content Script 收到後立即渲染（PER-003）。",
 ])
+
+h(3, "3.3.5. 譯文品質檢查（quality.js）")
+para("looksUntranslated(原文, 譯文, 目標語言) 判斷 LLM 是否把原文原樣回傳：原文至少有兩個英文單字，且目標語言為中文或日文時譯文沒有任何中日文字"
+     "（其他語言則為譯文與原文相同）。單一單字多半是品牌、產品或人名，原樣保留是合理的，不視為未翻譯。"
+     "Background 在串流時先不顯示這類段落，整批完成後合併成一個請求，加上「上次沒有翻譯，這次一定要翻譯」的提示詞重新翻譯一次（D19）；"
+     "重新翻譯失敗時保留第一次的結果。")
 
 h(2, "3.4. 共用模組（shared/）")
 table([

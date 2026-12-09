@@ -66,11 +66,12 @@ def architecture():
     s += sub(70, 100, 210, 50, "UI 1.1.1 Popup 彈出視窗")
     s += sub(70, 165, 210, 50, "UI 1.1.2 Options 設定頁")
     # BGS 1.3
-    s += box(500, 60, 280, 310, "BGS 1.3 Background 模組", fill="#fff")
+    s += box(500, 60, 280, 375, "BGS 1.3 Background 模組", fill="#fff")
     s += sub(520, 100, 240, 50, "BGS 1.3.1 翻譯排程器", "#eef7ea")
     s += sub(520, 165, 240, 50, "BGS 1.3.2 LLM 用戶端", "#eef7ea")
     s += sub(520, 230, 240, 50, "BGS 1.3.3 回應解析器", "#eef7ea")
     s += sub(520, 295, 240, 50, "BGS 1.3.4 翻譯快取", "#eef7ea")
+    s += sub(520, 360, 240, 50, "BGS 1.3.5 譯文品質檢查", "#eef7ea")
     # CTS 1.2
     s += box(50, 300, 300, 430, "CTS 1.2 Content Script 模組", fill="#fff")
     s += sub(70, 340, 260, 50, "CTS 1.2.1 文字擷取器", "#fdf3e6")
@@ -80,12 +81,12 @@ def architecture():
     s += sub(70, 600, 260, 50, "CTS 1.2.5 原文提示", "#fdf3e6")
     s += sub(70, 665, 260, 50, "CTS 1.2.6 選取文字翻譯", "#fdf3e6")
     # storage / DOM
-    s += box(500, 440, 280, 70, None, fill="#f3f3f3")
-    s += '<text x="640" y="470" font-size="14" text-anchor="middle" font-weight="bold">chrome.storage.local</text>'
-    s += '<text x="640" y="492" font-size="13" text-anchor="middle">（設定、翻譯快取）</text>'
-    s += box(410, 440, 75, 150, None, fill="#f3f3f3")
-    s += '<text x="447" y="510" font-size="14" text-anchor="middle" font-weight="bold">網頁</text>'
-    s += '<text x="447" y="530" font-size="14" text-anchor="middle" font-weight="bold">DOM</text>'
+    s += box(500, 505, 280, 70, None, fill="#f3f3f3")
+    s += '<text x="640" y="535" font-size="14" text-anchor="middle" font-weight="bold">chrome.storage.local</text>'
+    s += '<text x="640" y="557" font-size="13" text-anchor="middle">（設定、翻譯快取）</text>'
+    s += box(410, 590, 75, 140, None, fill="#f3f3f3")
+    s += '<text x="447" y="655" font-size="14" text-anchor="middle" font-weight="bold">網頁</text>'
+    s += '<text x="447" y="675" font-size="14" text-anchor="middle" font-weight="bold">DOM</text>'
     # 外部 LLM
     s += box(905, 170, 210, 110, None, fill="#fff3f3", stroke="#b03030")
     s += '<text x="1010" y="212" font-size="15" text-anchor="middle" font-weight="bold">LLM 伺服器</text>'
@@ -95,9 +96,9 @@ def architecture():
     s += line([(150, 240), (150, 300)], "IIR-001 / 002", 160, 275)
     s += line([(350, 325), (500, 325)], "IIR-003 / 004", 356, 318)
     s += line([(300, 190), (500, 190)], "IIR-007", 370, 183)
-    s += line([(300, 215), (450, 215), (450, 415), (640, 415), (640, 440)], "IIR-005", 458, 405)
-    s += line([(700, 370), (700, 440)], "IIR-006", 708, 410)
-    s += line([(350, 470), (410, 470)], "EIR-003", 354, 462)
+    s += line([(300, 215), (450, 215), (450, 480), (640, 480), (640, 505)], "IIR-005", 458, 470)
+    s += line([(700, 435), (700, 505)], "IIR-006", 708, 475)
+    s += line([(350, 660), (410, 660)], "EIR-003", 354, 652)
     s += line([(780, 225), (905, 225)], "EIR-001 / 002", 818, 215)
     shot("fig_arch", s, 1135, 770)
 

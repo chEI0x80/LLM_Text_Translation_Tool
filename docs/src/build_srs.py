@@ -142,7 +142,7 @@ reqs("UIR", [
 h(2, "2.3. 功能性需求 (Functional Requirements)")
 reqs("FNR", [
     ("1", "使用者可對目前分頁執行整頁翻譯。", "UI, CTS"),
-    ("1", "擷取網頁中可見之文字內容，並排除 script、style、noscript、code、pre、textarea、input 及 contenteditable 區塊。", "CTS"),
+    ("1", "擷取網頁中可見之文字內容（含按鈕、下拉選單選項、按鈕標籤與輸入框提示文字），並排除 script、style、noscript、code、pre、contenteditable 區塊及表單欄位中使用者輸入之內容。", "CTS"),
     ("1", "以區塊層級元素（如 p、li、h1–h6、td）為翻譯單位；其中之行內元素（如 a、b、em）以編號佔位符（如 <0>…</0>）表示，翻譯後還原為原元素。", "CTS"),
     ("1", "將譯文直接覆蓋原文顯示，並保留原行內元素之屬性與功能（例如連結仍可點擊）。", "CTS"),
     ("1", "已翻譯之頁面可一鍵還原為原文。", "CTS"),
