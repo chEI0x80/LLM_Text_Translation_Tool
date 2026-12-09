@@ -1,0 +1,275 @@
+"""產生系統設計說明文件 SDD（docs/SDD_LTT_v1.0.docx）。由 build.ps1 呼叫。"""
+import os
+import sys
+import doclib as D
+from doclib import para, bullets, h, page_break, table, figure, code, CENTER
+import rtm
+
+OUT = sys.argv[1]
+SRS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SRS_LTT_v1.0.docx")
+rtm.check(SRS)
+D.new_document("系統設計說明文件", "(Software Design Description)")
+
+# ================= Chapter 1 =================
+h(1, "Chapter 1 簡介 (Introduction)")
+h(2, "1.1. 目的 (Purpose)")
+para("本文件說明 LLM 網頁翻譯工具（LTT 1.0.0）的軟體設計，包含系統架構、各模組的職責與介面、模組間的互動流程，"
+     "以及錯誤處理方式，並對應「需求說明文件」（SRS）中的需求編號，作為實作、測試與日後維護的依據。")
+h(2, "1.2. 範圍 (Scope)")
+para("本文件涵蓋 Chrome 擴充功能的全部程式（extension/ 資料夾）。LLM 伺服器（組員自架伺服器、Google Gemini）"
+     "屬於外部系統，只說明本系統與其之間的介面。SRS 中優先等級 2、3 且尚未實作的需求（例如翻譯快取 FNR-011）"
+     "在第 7 章標示為「未實作」，其設計預留位置於 3.3.4 節說明。")
+h(2, "1.3. 參考文件 (References)")
+table([
+    ("LTT SRS v1.0", "LLM 網頁翻譯工具 需求說明文件（docs/SRS_LTT_v1.0.docx）"),
+    ("LTT STD v1.0", "LLM 網頁翻譯工具 測試案例與測試報告（docs/STD_LTT_v1.0.docx）"),
+    ("IEEE Std 1016-2009", "IEEE Standard for Information Technology—Software Design Descriptions"),
+    ("Chrome Extensions", "https://developer.chrome.com/docs/extensions（Manifest V3）"),
+    ("OpenAI API", "https://platform.openai.com/docs/api-reference/chat（Chat Completions）"),
+], [4.0, 12.0], ["文件", "說明"])
+h(2, "1.4. 名詞 (Terms)")
+table([
+    ("段落（segment）", "一個翻譯單位，對應頁面上一個區塊元素（段落、標題、清單項目等）的文字。"),
+    ("佔位符（placeholder）", "以 <0>…</0>、<1/> 等編號標記代表段落中的連結、粗體、程式碼等行內元素，讓 LLM 翻譯後可放回原位。"),
+    ("批次（batch）", "一次送給 LLM 的多個段落，以 JSON 字串陣列傳送。"),
+    ("port", "chrome.runtime.connect 建立的長連線，Content Script 與 Background 以此雙向傳送多則訊息。"),
+    ("服務（provider）", "LLM 服務的預設設定：自架伺服器、Google Gemini、自訂 OpenAI 相容 API。"),
+], [4.0, 12.0], ["名詞", "說明"])
+
+# ================= Chapter 2 =================
+h(1, "Chapter 2 架構設計 (Architecture Design)")
+h(2, "2.1. 系統架構")
+para("LTT 是 Chrome Manifest V3 擴充功能，沒有自己的後端伺服器，由三種執行環境組成："
+     "使用者介面（Popup、設定頁）、注入網頁的 Content Script，以及在背景執行的 Service Worker（Background）。"
+     "各環境之間只透過 Chrome 的訊息機制溝通，設定存放於 chrome.storage.local，對 LLM 伺服器的網路請求只由 Background 發出。")
+figure("fig_arch.png", "圖 2.1.1. LTT 系統架構圖")
+h(2, "2.2. 設計決策 (Design Decisions)")
+table([
+    ("D1", "以 Manifest V3 擴充功能實作，不另設後端伺服器", "部署簡單；金鑰只存於使用者本機，不經過第三方", "DIC-001、DIC-002"),
+    ("D2", "按下「翻譯此頁」時才注入 Content Script（activeTab＋scripting）", "不需要「讀取所有網站」權限，未使用時不影響任何網頁", "SFR-003、INS-002"),
+    ("D3", "所有 LLM 請求只由 Background 發出", "金鑰不進入網頁環境；可集中控制同時請求數；不受網頁 CORS 限制", "DIC-004、SFR-001"),
+    ("D4", "以區塊元素為翻譯單位，行內元素轉為編號佔位符", "LLM 能看到完整句子（翻譯品質較好），又能把連結、粗體放回對應譯文", "FNR-003、FNR-004"),
+    ("D5", "覆蓋前保存原始節點，還原時放回原節點", "還原後與原頁面完全相同，網頁原有的事件監聽仍有效", "FNR-005、RLR-004"),
+    ("D6", "Content Script 與 Background 以 port 長連線溝通", "捲動時會多次送出段落、Background 逐批回傳，單次訊息無法做到", "IIR-003、IIR-004"),
+    ("D7", "只翻譯畫面附近的段落（IntersectionObserver）", "長頁面不必一次全部翻譯，第一畫面較快出現，也節省 LLM 用量", "FNR-010、PER-001"),
+    ("D8", "批次大小依服務調整，所有請求共用同時執行上限 3", "Gemini 每分鐘請求數有限 → 大批次；自架伺服器回應慢但可並行 → 小批次", "FNR-007、PER-004"),
+    ("D9", "採用 OpenAI 相容 API，並提供服務預設", "同一份程式可接自架伺服器、Gemini 與其他服務，互為備援", "EIR-004、DIC-003"),
+    ("D10", "金鑰防呆分兩層：設定頁與 LLM 用戶端", "設定頁擋住錯誤設定；就算設定被繞過，用戶端也不會把 Google 金鑰送到其他伺服器", "SFR-004"),
+], [1.2, 5.0, 6.8, 3.0], ["編號", "決策", "理由", "相關需求"], size=10)
+h(2, "2.3. 檔案結構")
+table([
+    ("extension/manifest.json", "擴充功能設定：權限、Popup、設定頁、Service Worker", "—"),
+    ("extension/src/popup/", "popup.html／css／js", "UI 1.1.1"),
+    ("extension/src/options/", "options.html／css／js", "UI 1.1.2"),
+    ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js", "CTS 1.2"),
+    ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js", "BGS 1.3"),
+    ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、key-guard.js", "共用"),
+    ("tests/", "Vitest 單元測試（8 個檔案、62 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("scripts/", "e2e-smoke.mjs 端對端測試、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
+    ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
+], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
+page_break()
+
+# ================= Chapter 3 =================
+h(1, "Chapter 3 模組設計 (Module Design)")
+para("元件編號沿用 SRS 2.1 節的系統架構。各元件的職責與原始碼位置如下，3.1～3.4 節再說明設計細節。")
+table([(c[0], c[1], c[2], c[3]) for c in rtm.COMPONENTS], [2.0, 2.8, 4.4, 6.8],
+      ["編號", "名稱", "原始碼", "職責"], size=10)
+
+h(2, "3.1. 使用者介面 (UI 1.1)")
+h(3, "3.1.1. Popup（UI 1.1.1）")
+bullets([
+    "開啟時以 GET_STATUS 詢問頁面狀態；Content Script 尚未注入時顯示「尚未翻譯」。",
+    "按「翻譯此頁」：先以 chrome.scripting.executeScript 注入 loader.js，loader.js 以動態 import() 載入 main.js（ES Module），"
+    "Popup 等待 globalThis.__lttReady 完成後送出 TRANSLATE_PAGE。",
+    "翻譯期間每 700 毫秒查詢一次狀態，顯示「已翻譯 N／M 段」；畫面外尚未送出的段落顯示「其餘 N 段會在捲動到時自動翻譯」。",
+    "目標語言選單的選擇存於 chrome.storage（targetLang），下次開啟沿用；換語言時先還原再重新翻譯。",
+    "尚未設定 LLM 服務時，顯示提示並提供前往設定頁的連結。chrome:// 等受保護頁面注入失敗時顯示「這個頁面無法翻譯」。",
+])
+h(3, "3.1.2. 設定頁（UI 1.1.2）")
+bullets([
+    "LLM 服務選單：自架 LLM 伺服器（預設）、Google Gemini（備援）、自訂。",
+    "欄位依服務調整：Gemini 的網址與模型固定，收進預設收合的「進階設定」並放在 API Key 後面；其他服務的網址與模型為必填，展開並放在 API Key 前面。",
+    "每個服務的網址、金鑰、模型分開保存於 profiles；切換服務時先把目前欄位存回原服務，再載入新服務的欄位，所以不會把 A 服務的金鑰帶到 B 服務。",
+    "儲存前依序檢查：Gemini 必須有金鑰 → 網址必填且格式正確 → 按「儲存」時模型必填 → "
+    "非 Gemini 服務不可填 Gemini 網址 → 非 Gemini 服務不可填 Google 格式的金鑰（SFR-004）。",
+    "檢查通過後以 chrome.permissions.request 取得該網址來源的主機權限，再寫入 chrome.storage。",
+    "「測試連線」會先儲存（模型可空白），再請 Background 呼叫 /models；成功時列出模型，模型空白則自動帶入第一個，找不到所填模型時提醒。",
+])
+
+h(2, "3.2. Content Script（CTS 1.2）")
+h(3, "3.2.1. 主控（main.js）")
+para("main.js 保存頁面狀態：是否啟用（active）、等待譯文的段落（inFlight：id → 區塊與行內元素）與計數（total、done、failed）。"
+     "translatePage() 擷取所有區塊並交給頁面監聽器，監聽器送來段落時才轉成佔位符文字、標記為 pending，經 port 送給 Background。"
+     "收到 BATCH_RESULT 時依 id 找回區塊，渲染譯文或標記失敗。port 中斷時（Background 被瀏覽器回收）把等待中的段落標記為失敗，"
+     "下次送出時重新連線；有等待中的段落時每 20 秒送一次 ping，避免 Background 閒置被回收。")
+h(3, "3.2.2. 文字擷取器（extractor.js）")
+para("collectBlocks(root) 由上而下遞迴走訪 DOM：一個非行內元素若其內容只有文字與行內元素，就整個作為一個翻譯單位；"
+     "否則繼續往子元素找（例如外層 div 含有段落時，取內層段落）。下列內容不翻譯：")
+bullets([
+    "SKIP_TAGS：script、style、pre、code、textarea、input、select、button、svg、math、iframe、video 等。",
+    "contenteditable、translate=\"no\"、hidden／aria-hidden、display:none 的元素。",
+    "只有數字、符號或空白的區塊，以及已有 data-ltt-state 標記（已處理）的區塊。",
+])
+para("toSegment(block) 將區塊轉成佔位符文字：INLINE_TAGS（a、b、strong、em、span 等）轉成成對標記 <n>…</n>，"
+     "ATOMIC_TAGS（code、br、img、button 等不翻譯的行內元素）轉成 <n/>，並回傳 inlineElements 陣列（編號 n 對應的原元素）。範例：")
+code("""
+HTML ： <p>Run <code>npm test</code> or <a href="/docs">read the <b>docs</b></a>.</p>
+送出 ： Run <0/> or <1>read the <2>docs</2></1>.
+譯文 ： 執行 <0/> 或<1>閱讀<2>文件</2></1>。
+渲染 ： <p>執行 <code>npm test</code> 或<a href="/docs">閱讀<b>文件</b></a>。</p>
+""")
+h(3, "3.2.3. 譯文渲染器（renderer.js）")
+para("buildFragment(text, inlineElements) 依佔位符重建 DOM：成對標記以原元素的淺層複製（保留 href、class 等屬性）包住譯文，"
+     "<n/> 放回原元素的完整複製。LLM 調換佔位符順序時依編號放置；佔位符不成對或編號不存在時，"
+     "改以 stripPlaceholders() 去除標記後以純文字顯示（RLR-001），不會產生錯誤的 HTML 結構。")
+h(3, "3.2.4. 原文管理器（original-store.js）")
+para("OriginalStore 以 Map 保存「區塊 → 原始子節點陣列」。replace() 第一次覆蓋時把原始子節點移出保存（不是複製），"
+     "所以還原時放回的是原本的節點，網頁綁定的事件監聽仍然有效；同一區塊覆蓋第二次時不會覆寫已保存的原文。"
+     "mark() 以 data-ltt-state 屬性標記 pending／translated／error，restoreAll() 放回所有原始節點並移除標記。")
+h(3, "3.2.5. 頁面監聽器（page-monitor.js）")
+para("ViewportQueue 以 IntersectionObserver 監聽所有區塊，rootMargin 為 '100% 0px 100% 0px'（畫面上下各多一個畫面高度）。"
+     "區塊進入範圍時加入佇列並停止監聽該區塊（每段只送一次），150 毫秒內進入的段落依文件順序合併後呼叫 onFlush，減少請求次數。")
+
+h(2, "3.3. Background（BGS 1.3）")
+h(3, "3.3.1. 主控與排程器（service-worker.js、scheduler.js）")
+para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，依目前服務的批次上限以 makeBatches() 分批，"
+     "每一批交給全域的 createLimiter(3) 執行；所有分頁、所有捲動送來的請求共用這個上限，依送入順序（FIFO）執行。"
+     "每一批獨立處理，完成後立即以 BATCH_RESULT 回傳，某一批失敗只影響該批段落（RLR-002）。")
+table([
+    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "8 段／1,200 字元", "回應較慢但可並行，用小批次讓第一批較快出現"),
+    ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數"),
+    ("自訂", "使用者輸入", "使用者輸入", "選填", "12 段／2,000 字元", "一般 OpenAI 相容服務的折衷值"),
+], [3.4, 1.8, 2.8, 1.4, 2.6, 4.0], ["服務", "網址", "模型", "金鑰", "批次上限", "理由"], size=10)
+h(3, "3.3.2. LLM 用戶端（llm-client.js）")
+para("translateTexts() 以 buildMessages() 組合提示詞後 POST /chat/completions（temperature 0.2），"
+     "再以回應解析器取出譯文。提示詞集中在此檔案（MTR-002），要求 LLM 只回傳等長的 JSON 字串陣列、保留佔位符、"
+     "不翻譯網址與程式碼，並附上頁面標題作為上下文；目標語言為繁體中文時要求使用台灣用語。請求失敗的處理：")
+table([
+    ("逾時", "90 秒未回應即中止（AbortController）", "可重試"),
+    ("連線失敗、HTTP 5xx、回應格式錯誤", "重試，最多 2 次", "可重試"),
+    ("HTTP 429 請求次數限制", "依 Retry-After 標頭或錯誤訊息中的「retry in Xs」等待後重試，不佔重試次數；最多等待 3 次，單次超過 65 秒則直接回報", "等待後重試"),
+    ("HTTP 429 每日額度用完（PerDay）", "直接回報「已達今日用量上限」", "不重試"),
+    ("HTTP 401／403", "回報金鑰錯誤", "不重試"),
+    ("HTTP 404", "回報檢查 API URL 與模型名稱", "不重試"),
+    ("Google 金鑰送往非 Google 網址", "不發出請求，直接回報（SFR-004）", "不重試"),
+], [4.4, 9.0, 2.6], ["情況", "處理", "類型"], size=10)
+h(3, "3.3.3. 回應解析器（response-parser.js）")
+para("parseTranslationArray(content, n) 先移除 <think>…</think> 思考內容與 ```json 程式碼框，再取出第一個 [ 到最後一個 ] 之間的文字解析為 JSON。"
+     "結果必須是長度為 n 的字串陣列，否則丟出 ParseError，由 LLM 用戶端重試（FNR-008）。")
+h(3, "3.3.4. 翻譯快取（未實作）")
+para("FNR-011（優先等級 2）尚未實作。預定設計：在 service-worker.js 分批前，以「原文＋目標語言＋模型」的雜湊為鍵查詢 chrome.storage.local，"
+     "命中的段落直接回傳，只把未命中的段落送給 LLM，翻譯完成後寫入快取並限制總筆數。")
+
+h(2, "3.4. 共用模組（shared/）")
+table([
+    ("messages.js", "訊息類型 MSG、port 名稱 ltt-translate、頁面狀態 PAGE_STATE"),
+    ("settings.js", "DEFAULT_SETTINGS、loadSettings()、saveSettings()、normalizeApiUrl()（去除結尾斜線）、isConfigured()（有網址與模型）"),
+    ("providers.js", "PROVIDERS 服務預設（網址、模型、是否需要金鑰、批次上限）、getProvider()"),
+    ("languages.js", "目標語言清單（繁體中文、简体中文、English、日本語）與提示詞用的語言名稱"),
+    ("key-guard.js", "looksLikeGoogleKey()（AIza、AQ. 開頭）、isGoogleApiUrl()、isKeyAllowedFor()"),
+], [3.2, 12.8], ["檔案", "內容"], size=10)
+
+# ================= Chapter 4 =================
+h(1, "Chapter 4 介面設計 (Interface Design)")
+h(2, "4.1. 內部訊息")
+table([
+    ("ltt/translate-page", "Popup → CTS", "tabs.sendMessage", "{targetLang}", "開始翻譯（IIR-001）"),
+    ("ltt/restore-page", "Popup → CTS", "tabs.sendMessage", "—", "還原原文（IIR-002）"),
+    ("ltt/get-status", "Popup → CTS", "tabs.sendMessage", "回傳 {state, total, done, failed, pending, error, targetLang}", "查詢進度（IIR-002）"),
+    ("ltt/translate-segments", "CTS → BGS", "port", "{segments:[{id, text}], targetLang, pageTitle}", "送出段落（IIR-003）"),
+    ("ltt/batch-result", "BGS → CTS", "port", "{results:[{id, text} 或 {id, error}]}", "逐批回傳（IIR-004）"),
+    ("ltt/test-connection", "設定頁 → BGS", "runtime.sendMessage", "回傳 {ok, models} 或 {ok:false, error}", "連線測試（IIR-007）"),
+], [3.6, 2.4, 2.6, 4.8, 2.6], ["類型", "方向", "機制", "內容", "用途"], size=9.5)
+h(2, "4.2. 外部介面：OpenAI 相容 API")
+para("請求（EIR-001）：POST {API URL}/chat/completions，標頭 Authorization: Bearer {API Key}（未填金鑰時不送）。", indent=False)
+code("""
+{
+  "model": "delta",
+  "temperature": 0.2,
+  "messages": [
+    {"role": "system",
+     "content": "You are a professional web page translator. Translate
+                 every string in the user's JSON array into Traditional
+                 Chinese (Taiwan) ... Return ONLY a JSON array of strings
+                 with exactly 2 items ... Keep placeholder tags such as
+                 <0>, </0> and <1/> unchanged ..."},
+    {"role": "user",
+     "content":"[\\"Getting started\\", \\"Run <0/> or <1>read the docs</1>.\\"]"}
+  ]
+}
+""")
+para("回應：取 choices[0].message.content，內容應為 [\"開始使用\", \"執行 <0/> 或<1>閱讀文件</1>。\"]。"
+     "連線測試（EIR-002）：GET {API URL}/models，取 data[].id 作為模型列表。", indent=False)
+h(2, "4.3. 資料儲存（chrome.storage.local）")
+code("""
+{
+  "provider":   "selfHosted",          // selfHosted | gemini | custom
+  "apiUrl":     "http://<伺服器>/v1",  // 目前服務的設定，Background 讀取
+  "apiKey":     "",
+  "model":      "delta",
+  "targetLang": "zh-TW",               // Popup 上次選擇的目標語言
+  "profiles": {                        // 各服務分開保存的欄位
+    "selfHosted": {"apiUrl": "...", "apiKey": "", "model": "delta"},
+    "gemini":     {"apiUrl": "https://generativelanguage.googleapis.com/...",
+                   "apiKey": "<使用者的金鑰>",
+                   "model":  "gemini-3.5-flash-lite"}
+  }
+}
+""")
+h(2, "4.4. 網頁 DOM 標記")
+para("每個處理中的區塊加上 data-ltt-state 屬性，Content Script 注入的樣式依此顯示狀態，擷取器也依此略過已處理的區塊：")
+table([
+    ("pending", "已送出、等待譯文", "半透明（opacity 0.55）", "UIR-007"),
+    ("translated", "已覆蓋譯文", "無", "—"),
+    ("error", "翻譯失敗，保留原文", "紅色虛線外框；錯誤原因顯示於 Popup", "UIR-009、RLR-001"),
+], [2.6, 4.2, 6.0, 3.2], ["值", "意義", "顯示", "需求"], size=10)
+page_break()
+
+# ================= Chapter 5 =================
+h(1, "Chapter 5 動態設計 (Dynamic Design)")
+h(2, "5.1. 翻譯流程")
+para("圖 5.1.1 為按下「翻譯此頁」後各模組之間的訊息。畫面外的段落在捲動進入範圍時，"
+     "由 page-monitor 再次呼叫 onFlush，從「toSegment()」一步開始重複相同流程。")
+figure("fig_sd_translate.png", "圖 5.1.1. 翻譯流程循序圖", 16)
+h(2, "5.2. 設定與連線測試流程")
+figure("fig_sd_options.png", "圖 5.2.1. 設定與連線測試循序圖", 16)
+h(2, "5.3. 頁面翻譯狀態")
+para("Content Script 以 active 旗標與等待中的段落數決定頁面狀態，Popup 依此顯示。")
+figure("fig_state_page.png", "圖 5.3.1. 頁面翻譯狀態圖", 15)
+h(2, "5.4. 段落狀態")
+figure("fig_state_block.png", "圖 5.4.1. 段落（區塊）狀態圖", 14)
+page_break()
+
+# ================= Chapter 6 =================
+h(1, "Chapter 6 錯誤處理 (Error Handling)")
+para("原則：任何錯誤都不能讓網頁損壞或卡住（RLR-001）。失敗的段落保留原文並標示，錯誤原因顯示於 Popup。")
+table([
+    ("LLM 逾時、連線失敗", "BGS 1.3.2", "重試 2 次，仍失敗則該批段落標示失敗", "RLR-001、RLR-003"),
+    ("回應格式錯誤、段落數不符", "BGS 1.3.3", "ParseError → 重試", "FNR-008"),
+    ("請求次數限制（429）", "BGS 1.3.2", "依伺服器指定時間等待後重試；每日額度用完時直接提示", "RLR-005"),
+    ("金鑰錯誤（401／403）、網址錯誤（404）", "BGS 1.3.2", "不重試，提示檢查設定", "FNR-009"),
+    ("尚未設定 LLM 服務", "BGS 1.3、UI 1.1.1", "Popup 顯示設定提示；Background 回傳錯誤", "INS-003"),
+    ("佔位符不成對", "CTS 1.2.2", "改以純文字顯示譯文", "RLR-001"),
+    ("Background 被回收、port 中斷", "CTS 1.2", "等待中的段落標示失敗，下次自動重新連線；翻譯中每 20 秒 ping 保持連線", "RLR-001"),
+    ("Google 金鑰送往其他網址", "UI 1.1.2、BGS 1.3.2", "設定頁擋下儲存；用戶端拒絕發出請求", "SFR-004"),
+    ("受保護頁面（chrome:// 等）", "UI 1.1.1", "注入失敗時顯示「這個頁面無法翻譯」", "TLM-007"),
+], [4.6, 2.8, 5.8, 2.8], ["情況", "處理元件", "處理方式", "需求"], size=10)
+page_break()
+
+# ================= Chapter 7 =================
+h(1, "Chapter 7 需求與設計對應 (Requirements Traceability)")
+para("下表列出 SRS 中每一項需求對應的設計元件與目前狀態；對應的測試案例與測試結果見 STD 第 5 章。"
+     "環境需求（ENR）、技術限制（TLM）、使用者議題（EUI）與風險（RSK）屬於條件與限制，不列入本表。")
+rows = []
+for rid, pri, desc, _mod in rtm.load_requirements(SRS):
+    if not rid.startswith(rtm.TRACE_PREFIXES):
+        continue
+    comp, _tcs, status = rtm.TRACE[rid]
+    impl = "未實作" if status == rtm.NOT_IMPL else ("部分實作" if status.startswith("部分實作") else "已實作")
+    if rid.startswith(("STR", "MTR", "DLR")) and comp == "—" and status != rtm.NOT_IMPL:
+        impl = "—（流程需求）"
+    rows.append((rid, pri, desc, comp, impl))
+table(rows, [2.0, 1.0, 8.0, 3.0, 2.0], ["編號", "優先", "需求描述", "設計元件", "實作"], size=9.5, status_col=None)
+
+D.save(OUT)
