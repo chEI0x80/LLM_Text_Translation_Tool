@@ -32,9 +32,19 @@ writeFileSync(join(extDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 // 2. 本機網頁伺服器
 const html = readFileSync(join(root, 'tests/fixtures/sample.html'));
-const server = createServer((_req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); });
+// 長頁面：120 段，用來驗證只翻譯畫面附近的段落（FNR-010）
+const topics = ['climate change', 'protein folding', 'quantum computing', 'ocean currents', 'vaccine research', 'urban planning'];
+const longHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Long Article</title></head>
+<body style="max-width:720px;margin:auto;font-family:sans-serif;line-height:1.6">
+${Array.from({ length: 120 }, (_, i) => `<p id="p${i}">Paragraph ${i + 1}: Recent studies on ${topics[i % topics.length]} have changed how scientists think about the problem.</p>`).join('\n')}
+</body></html>`;
+const server = createServer((req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.end(req.url.startsWith('/long') ? longHtml : html);
+});
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const pageUrl = `http://127.0.0.1:${server.address().port}/`;
+const longUrl = `${pageUrl}long`;
 
 // 3. 啟動瀏覽器
 const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'ltt-profile-')), {
@@ -50,32 +60,46 @@ let failures = 0;
 const check = (ok, label) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`); if (!ok) failures++; };
 
 try {
+  const apiUrl = env.API_URL.replace(/\/+$/, '');
   await sw.evaluate((s) => chrome.storage.local.set(s), {
-    apiUrl: env.API_URL.replace(/\/+$/, ''), apiKey: env.APIkey, model: env.MODEL, targetLang: 'zh-TW',
+    provider: apiUrl.includes('generativelanguage.googleapis.com') ? 'gemini' : 'selfHosted',
+    apiUrl, apiKey: env.APIkey, model: env.MODEL, targetLang: 'zh-TW',
   });
 
-  const page = await context.newPage();
-  await page.goto(pageUrl);
-  const originalBody = await page.evaluate(() => document.body.innerHTML);
-
-  // 模擬 Popup 的動作：注入 Content Script 並送出翻譯指令
   const call = (fn, arg) => sw.evaluate(fn, arg);
-  const tabId = await call(async (url) => (await chrome.tabs.query({ url })).at(0).id, pageUrl);
-  await call(async (id) => {
-    await chrome.scripting.executeScript({ target: { tabId: id }, files: ['src/content/loader.js'] });
-    await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__lttReady });
-  }, tabId);
-  const getStatus = () => call((id) => chrome.tabs.sendMessage(id, { type: 'ltt/get-status' }), tabId);
 
-  const t0 = Date.now();
-  await call((id) => chrome.tabs.sendMessage(id, { type: 'ltt/translate-page', targetLang: 'zh-TW' }), tabId);
-  let status = await getStatus();
-  while (status.state === 'translating') {
-    if (Date.now() - t0 > 300_000) throw new Error('翻譯超過 5 分鐘');
-    await page.waitForTimeout(1000);
-    status = await getStatus();
+  /** 開啟網頁並模擬 Popup 的動作：注入 Content Script，回傳控制函式 */
+  async function openAndInject(url) {
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.bringToFront();
+    const tabId = await call(async (u) => (await chrome.tabs.query({ url: u })).at(0).id, url);
+    await call(async (id) => {
+      await chrome.scripting.executeScript({ target: { tabId: id }, files: ['src/content/loader.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__lttReady });
+    }, tabId);
+    const send = (type, extra = {}) => call(([id, msg]) => chrome.tabs.sendMessage(id, msg), [tabId, { type, ...extra }]);
+    /** 等到沒有翻譯中的段落（頁面監聽器有 150ms 的合併等待，所以先等一下） */
+    const settle = async () => {
+      const t0 = Date.now();
+      await page.waitForTimeout(500);
+      let status = await send('ltt/get-status');
+      while (status.state === 'translating') {
+        if (Date.now() - t0 > 300_000) throw new Error('翻譯超過 5 分鐘');
+        await page.waitForTimeout(300);
+        status = await send('ltt/get-status');
+      }
+      return { status, seconds: ((Date.now() - t0) / 1000).toFixed(1) };
+    };
+    return { page, send, settle };
   }
-  console.log(`翻譯完成：${((Date.now() - t0) / 1000).toFixed(1)} 秒`, status);
+
+  // ---- 測試頁：翻譯品質與結構保留 ----
+  const { page, send, settle } = await openAndInject(pageUrl);
+  const originalBody = await page.evaluate(() => document.body.innerHTML);
+  await send('ltt/translate-page', { targetLang: 'zh-TW' });
+  const { status, seconds } = await settle();
+  console.log(`測試頁翻譯完成：${seconds} 秒`, status);
   await page.screenshot({ path: join(outDir, 'translated.png'), fullPage: true });
 
   const after = await page.evaluate(() => ({
@@ -94,7 +118,7 @@ try {
   check(after.pre.includes('console.log("Hello world")'), 'FNR-002 程式碼區塊未被翻譯');
   check(after.textarea === 'Write your comment here', 'SFR-002 表單欄位未被翻譯');
 
-  await call((id) => chrome.tabs.sendMessage(id, { type: 'ltt/restore-page' }), tabId);
+  await send('ltt/restore-page');
   // 截整頁圖時 Chromium 會在 textarea 加上空的 style=""，與本系統無關，比對前移除
   const restoredBody = (await page.evaluate(() => document.body.innerHTML)).replaceAll(' style=""', '');
   if (restoredBody !== originalBody) {
@@ -105,6 +129,23 @@ try {
   check(restoredBody === originalBody, 'FNR-005 還原後內容與原本完全一致');
   await page.click('#like');
   check(await page.evaluate(() => window.likes) === 1, 'RLR-004 還原後按鈕的事件仍有效');
+
+  // ---- 長頁面：只翻譯畫面附近，捲動後再翻（FNR-010） ----
+  const long = await openAndInject(longUrl);
+  await long.send('ltt/translate-page', { targetLang: 'zh-TW' });
+  const first = await long.settle();
+  const stateOf = (id) => long.page.evaluate((i) => document.getElementById(i).getAttribute('data-ltt-state'), id);
+  console.log(`長頁面第一個畫面：${first.seconds} 秒`, first.status);
+  check(first.status.state === 'translated' && first.status.failed === 0, 'FNR-010 畫面附近的段落翻譯完成且沒有失敗');
+  check(await stateOf('p0') === 'translated', 'FNR-010 第一段已翻譯');
+  check(await stateOf('p119') === null && first.status.done < first.status.total, 'FNR-010 遠離畫面的最後一段尚未翻譯');
+
+  await long.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const second = await long.settle();
+  console.log(`捲動到底部後：${second.seconds} 秒`, second.status);
+  check(await stateOf('p119') === 'translated', 'FNR-010 捲動到底部後最後一段已翻譯');
+  check(second.status.failed === 0, 'FNR-010 捲動後翻譯沒有失敗段落');
+  await long.page.screenshot({ path: join(outDir, 'long-bottom.png') });
 
   // 介面截圖
   const popup = await context.newPage();
