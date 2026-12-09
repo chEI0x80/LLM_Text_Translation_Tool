@@ -63,7 +63,8 @@ try {
   const apiUrl = env.API_URL.replace(/\/+$/, '');
   await sw.evaluate((s) => chrome.storage.local.set(s), {
     provider: apiUrl.includes('generativelanguage.googleapis.com') ? 'gemini' : 'selfHosted',
-    apiUrl, apiKey: env.APIkey, model: env.MODEL, targetLang: 'zh-TW',
+    // .env 的 APIkey 是 Gemini 金鑰，只在連 Gemini 時送出
+    apiUrl, apiKey: apiUrl.includes('generativelanguage.googleapis.com') ? env.APIkey : '', model: env.MODEL, targetLang: 'zh-TW',
   });
 
   const call = (fn, arg) => sw.evaluate(fn, arg);
@@ -159,6 +160,8 @@ try {
   await options.waitForTimeout(500);
   const result = async () => (await options.textContent('#result')).trim();
   const storedKey = () => sw.evaluate(async () => (await chrome.storage.local.get('apiKey')).apiKey);
+  await options.screenshot({ path: join(outDir, 'options-current.png') });
+  await options.selectOption('#provider', 'gemini');
 
   check(!(await options.isVisible('#api-url')) && await options.isVisible('#api-key'),
     'UIR-005 選 Gemini 時只顯示 API Key，API URL 收進進階設定');

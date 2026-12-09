@@ -18,7 +18,10 @@ const env = Object.fromEntries(
     .filter((line) => line.includes('='))
     .map((line) => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1).trim()]),
 );
-const settings = { apiUrl: env.API_URL.replace(/\/+$/, ''), apiKey: env.APIkey, model: env.MODEL };
+const apiUrl = env.API_URL.replace(/\/+$/, '');
+// .env 的 APIkey 是 Gemini 金鑰，只在連 Gemini 時送出（組員伺服器不需要金鑰，且走未加密的 HTTP）
+const apiKey = apiUrl.includes('generativelanguage.googleapis.com') ? env.APIkey : '';
+const settings = { apiUrl, apiKey, model: env.MODEL };
 
 const samples = [
   'Click <0>here</0> to sign up for our <1>free</1> newsletter.',

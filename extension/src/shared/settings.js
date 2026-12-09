@@ -3,7 +3,7 @@
  * API Key 只存在瀏覽器本機的 chrome.storage.local（SFR-001）。
  */
 export const DEFAULT_SETTINGS = {
-  provider: 'gemini',
+  provider: 'selfHosted',
   apiUrl: '',
   apiKey: '',
   model: '',

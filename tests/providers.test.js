@@ -14,6 +14,11 @@ describe('getProvider（EIR-004）', () => {
     expect(getProvider({ apiUrl: 'http://example.com/v1' })).toBe(PROVIDERS.custom);
   });
 
+  it('尚未設定時預設為自架伺服器，且選單第一項為自架伺服器', () => {
+    expect(getProvider({})).toBe(PROVIDERS.selfHosted);
+    expect(Object.keys(PROVIDERS)[0]).toBe('selfHosted');
+  });
+
   it('Gemini 使用大批次以符合每分鐘請求數限制，自架伺服器使用小批次', () => {
     expect(PROVIDERS.gemini.batch.maxSegments).toBeGreaterThan(PROVIDERS.selfHosted.batch.maxSegments);
   });
