@@ -14,8 +14,10 @@ export const MSG = {
   BATCH_RESULT: 'ltt/batch-result',
   // Background → Content Script：某段譯文還在產生中，先顯示目前為止的文字 { id, text }
   PARTIAL_RESULT: 'ltt/partial-result',
-  // Content Script → Background：捲動後依畫面位置重排等待中的段落 { ids }（畫面上的在前）
+  // Content Script → Background：捲動後依畫面位置重排等待中的段落 { ids, onScreen }（畫面上的在前）
   PRIORITIZE: 'ltt/prioritize',
+  // Content Script → Background：分頁切到背景或回到前景 { hidden }，使用者正在看的分頁優先翻譯
+  VISIBILITY: 'ltt/visibility',
 
   // 設定頁 → Background（IIR-007）
   TEST_CONNECTION: 'ltt/test-connection',

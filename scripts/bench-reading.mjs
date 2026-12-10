@@ -4,7 +4,9 @@
  * 記錄每個畫面「捲到後要等多久才全部翻好」，這就是讀者實際感受到的等待時間。
  *
  *   node scripts/bench-reading.mjs <網址|long> [擴充功能資料夾]
- *   環境變數：SCREENS（畫面數，預設 8）、READ_SECONDS（每個畫面閱讀秒數，預設 30）
+ *   環境變數：SCREENS（畫面數，預設 8）、READ_SECONDS（每個畫面閱讀秒數，預設 30）、
+ *   PROVIDER=gemini（改用 Gemini 與 .env 的 APIkey，預設為 .env 的 API_URL）、
+ *   JUMP=0.6（開始翻譯 5 秒後直接跳到頁面 60% 的位置，模擬使用者不看開頭的內容）
  */
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
@@ -50,10 +52,11 @@ const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir()
 });
 try {
   const sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
-  const apiUrl = env.API_URL.replace(/\/+$/, '');
+  const useGemini = process.env.PROVIDER === 'gemini';
+  const apiUrl = useGemini ? 'https://generativelanguage.googleapis.com/v1beta/openai' : env.API_URL.replace(/\/+$/, '');
   const gemini = apiUrl.includes('generativelanguage');
   await sw.evaluate((s) => chrome.storage.local.set(s), {
-    provider: gemini ? 'gemini' : 'selfHosted', apiUrl, apiKey: gemini ? env.APIkey : '', model: env.MODEL, targetLang: 'zh-TW',
+    provider: gemini ? 'gemini' : 'selfHosted', apiUrl, apiKey: gemini ? env.APIkey : '', model: useGemini ? 'gemini-3.5-flash-lite' : env.MODEL, targetLang: 'zh-TW',
   });
   // 記錄每個 LLM 請求的段落數
   await sw.evaluate(() => {
@@ -102,6 +105,10 @@ try {
 
   const t0 = Date.now();
   await sw.evaluate(([id]) => chrome.tabs.sendMessage(id, { type: 'ltt/translate-page', targetLang: 'zh-TW' }), [tabId]);
+  if (process.env.JUMP) {
+    await page.waitForTimeout(5000);
+    await page.evaluate((f) => window.scrollTo(0, document.body.scrollHeight * f), Number(process.env.JUMP));
+  }
   const waits = [];
   let worstGap = 0;
   let worstVisibleGap = 0;

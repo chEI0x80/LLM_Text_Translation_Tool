@@ -145,15 +145,35 @@ function fill() {
   if (ahead.length > 0) requestTranslation(ahead);
 }
 
-/** 依目前的畫面位置，把所有等待譯文的段落排序後告訴 Background（PER-001） */
+/**
+ * 依目前的畫面位置，把所有等待譯文的段落排序後告訴 Background（PER-001），
+ * 並附上畫面上的段落（onScreen）與附近的段落（nearby：上方一個畫面到下方預先翻譯範圍內）：
+ * 畫面上有段落在等時，Background 會取消剩下的段落都不在 nearby 的請求（例如已經遠遠捲過的開頭），先翻畫面上的（D26）。
+ * 往下閱讀時，進行中的請求翻的是接下來會讀到、或剛讀過的段落，不會被取消。
+ */
 function sendPriority() {
   clearTimeout(priorityTimer);
   priorityTimer = null;
   if (!active || !port || inFlight.size < 2) return;
-  const idOf = new Map();
-  for (const [id, { block }] of inFlight) if (!idOf.has(block)) idOf.set(block, id);
-  const ids = sortByViewportPriority([...idOf.keys()]).map((block) => idOf.get(block));
-  port.postMessage({ type: MSG.PRIORITIZE, ids });
+  const idsOf = new Map();
+  for (const [id, { block }] of inFlight) {
+    if (!idsOf.has(block)) idsOf.set(block, []);
+    idsOf.get(block).push(id);
+  }
+  const blocks = sortByViewportPriority([...idsOf.keys()]);
+  const height = window.innerHeight;
+  const within = (above, below) => (block) => {
+    const { top, bottom } = block.getBoundingClientRect();
+    return bottom > -height * above && top < height * below;
+  };
+  const onScreen = blocks.filter(within(0, 1));
+  const nearby = blocks.filter(within(1, 1 + flow.readAheadScreens));
+  port.postMessage({
+    type: MSG.PRIORITIZE,
+    ids: blocks.flatMap((block) => idsOf.get(block)),
+    onScreen: onScreen.flatMap((block) => idsOf.get(block)),
+    nearby: nearby.flatMap((block) => idsOf.get(block)),
+  });
 }
 
 /** 捲動停下來後重排一次 */
@@ -178,6 +198,7 @@ function requestTranslation(blocks) {
     segments,
     targetLang,
     pageTitle: document.title,
+    hidden: document.hidden, // 背景分頁的段落排在使用者正在看的分頁後面（D26）
   });
   startKeepAlive();
 }
@@ -245,6 +266,13 @@ window.addEventListener('pagehide', (event) => {
 });
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) fill();
+});
+
+/** D26：切到其他分頁時讓出伺服器，切回來時恢復優先並依目前畫面重排 */
+document.addEventListener('visibilitychange', () => {
+  if (!active || !port) return;
+  port.postMessage({ type: MSG.VISIBILITY, hidden: document.hidden });
+  if (!document.hidden) sendPriority();
 });
 
 function failInFlight(message) {

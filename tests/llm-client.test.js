@@ -20,10 +20,29 @@ describe('buildMessages', () => {
     expect(JSON.parse(user.content)).toEqual(['Hello', 'World']);
   });
 
-  it('翻成繁體中文時要求使用台灣用語', () => {
+  it('翻成繁體中文時要求使用台灣用語與全形標點', () => {
     const [system] = buildMessages(['Mitochondria'], { targetLang: 'zh-TW' });
     expect(system.content).toContain('Taiwan');
-    expect(system.content).toContain('粒線體');
+    expect(system.content).toContain('線粒體→粒線體');
+    expect(system.content).toContain('研究顯示');
+    expect(system.content).toContain('「」');
+  });
+
+  it('每個語言都有自己的翻譯要求：英文依英文語序重組句子', () => {
+    const system = (targetLang) => buildMessages(['x'], { targetLang })[0].content;
+    expect(system('en')).toContain('natural English word order');
+    expect(system('ja')).toContain('、。「」');
+    expect(system('zh-CN')).toContain('Mainland');
+  });
+
+  it('不可自行加入原文沒有的佔位符；每次不同的段落數放在提示詞最後', () => {
+    const [system] = buildMessages(['a', 'b', 'c'], { targetLang: 'zh-TW', pageTitle: 'T' });
+    expect(system.content).toContain('never add tags to a string that has none');
+    expect(system.content.trim().split('\n').at(-1)).toContain('exactly 3 items');
+    // 不同段落數的請求，提示詞開頭（規則、語言要求、風格）完全相同
+    const other = buildMessages(['a'], { targetLang: 'zh-TW', pageTitle: 'T' })[0].content;
+    const prefix = system.content.slice(0, system.content.indexOf('Context:'));
+    expect(other.startsWith(prefix)).toBe(true);
   });
 });
 
@@ -132,5 +151,19 @@ describe('listModels（EIR-002）', () => {
   it('API URL 錯誤（404）時提示檢查網址', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
     await expect(listModels(settings)).rejects.toThrow('API URL');
+  });
+});
+
+describe('提示詞完整版與精簡版（D25）', () => {
+  it('精簡版只放語言要求的重點，規則與佔位符要求相同；沒有精簡版的語言使用完整版', () => {
+    const system = (targetLang, detail) => buildMessages(['x'], { targetLang, detail })[0].content;
+    const full = system('zh-TW', 'full');
+    const compact = system('zh-TW', 'compact');
+    expect(full).toContain('線粒體→粒線體');
+    expect(compact).not.toContain('線粒體→粒線體');
+    expect(compact).toContain('Taiwanese terms');
+    expect(compact).toContain('never add tags');
+    expect(compact.length).toBeLessThan(full.length);
+    expect(system('zh-CN', 'compact')).toBe(system('zh-CN', 'full'));
   });
 });

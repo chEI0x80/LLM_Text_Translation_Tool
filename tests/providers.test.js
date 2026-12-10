@@ -33,3 +33,16 @@ describe('getProvider（EIR-004）', () => {
     }
   });
 });
+
+describe('三種服務的送出與顯示方式（D24）', () => {
+  it('自架伺服器逐字串流；Gemini 整批回傳；自訂服務逐段串流但不顯示寫到一半的段落', () => {
+    expect(PROVIDERS.selfHosted).toMatchObject({ stream: true, partial: true, stagger: true });
+    expect(PROVIDERS.selfHosted.batch.soloChars).toBeGreaterThan(0);
+    expect(PROVIDERS.gemini.stream).toBe(false);
+    expect(PROVIDERS.gemini.batch.maxChars).toBeGreaterThan(PROVIDERS.selfHosted.batch.maxChars);
+    expect(PROVIDERS.custom).toMatchObject({ stream: true, partial: false });
+    expect(PROVIDERS.custom.stagger).toBeFalsy();
+    expect(PROVIDERS.selfHosted.prompt).toBe('compact');
+    expect(PROVIDERS.gemini.prompt).toBe('full');
+  });
+});

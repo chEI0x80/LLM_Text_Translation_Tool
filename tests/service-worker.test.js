@@ -296,6 +296,96 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     expect((await ask({ type: MSG.CACHE_INFO })).entries).toBe(0);
   });
 
+  /** 模擬一直沒有回應、直到被取消的 LLM 請求；回傳每次呼叫的 signal */
+  const hangUntilAborted = () => {
+    const signals = [];
+    llmFetch.mockImplementationOnce((_url, init) => new Promise((_, reject) => {
+      signals.push(init.signal);
+      init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    return signals;
+  };
+  const sentTexts = (call) => JSON.parse(JSON.parse(call[1].body).messages[1].content);
+
+  it('畫面上有段落在等時，取消只剩畫面外段落的請求，先翻畫面上的（D26）', async () => {
+    const signals = hangUntilAborted();
+    const { port, received } = connectPort(chromeMock);
+    const send = (segments) => port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments, targetLang: 'zh-TW', pageTitle: 'T' });
+    send([{ id: 0, text: 'Top of the page' }]);
+    await until(() => llmCalls().length === 1);
+    // 使用者直接跳到頁面中段
+    send([{ id: 1, text: 'Middle of the page' }]);
+    port.deliver({ type: MSG.PRIORITIZE, ids: [1, 0], onScreen: [1], nearby: [1] });
+    await until(() => received.flatMap((m) => m.results ?? []).length === 2);
+    expect(signals[0].aborted).toBe(true);
+    // 畫面上的段落排第一；被取消的段落放回佇列後接在後面（可能合併在同一個請求）
+    expect(llmCalls().slice(1).flatMap(sentTexts)).toEqual(['Middle of the page', 'Top of the page']);
+    expect(received.flatMap((m) => m.results ?? []).some((r) => r.error)).toBe(false);
+  });
+
+  it('進行中的請求翻的是畫面下方馬上要讀到的段落時，不取消', async () => {
+    let release;
+    llmFetch.mockImplementationOnce(async (_url, init) => {
+      await new Promise((r) => { release = r; });
+      return llmReply(init);
+    });
+    const { port, received } = connectPort(chromeMock);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 0, text: 'Just below the screen' }], targetLang: 'zh-TW', pageTitle: 'T' });
+    await until(() => llmCalls().length === 1);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 1, text: 'On the screen now' }], targetLang: 'zh-TW', pageTitle: 'T' });
+    port.deliver({ type: MSG.PRIORITIZE, ids: [1, 0], onScreen: [1], nearby: [1, 0] });
+    await new Promise((r) => setTimeout(r, 30));
+    release();
+    await until(() => received.flatMap((m) => m.results ?? []).length === 2);
+    expect(llmCalls()).toHaveLength(2);
+  });
+
+  it('畫面上的段落都在進行中的請求裡時，不取消', async () => {
+    let release;
+    llmFetch.mockImplementationOnce(async (_url, init) => {
+      await new Promise((r) => { release = r; });
+      return llmReply(init);
+    });
+    const { port, received } = connectPort(chromeMock);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 0, text: 'Visible running' }], targetLang: 'zh-TW', pageTitle: 'T' });
+    await until(() => llmCalls().length === 1);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 1, text: 'Below the screen' }], targetLang: 'zh-TW', pageTitle: 'T' });
+    port.deliver({ type: MSG.PRIORITIZE, ids: [0, 1], onScreen: [0] });
+    await new Promise((r) => setTimeout(r, 30));
+    release();
+    await until(() => received.flatMap((m) => m.results ?? []).length === 2);
+    expect(llmCalls()).toHaveLength(2);
+  });
+
+  it('關閉分頁時取消進行中的請求，不再佔用伺服器', async () => {
+    const signals = hangUntilAborted();
+    const { port } = connectPort(chromeMock);
+    port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 0, text: 'Closing tab text' }], targetLang: 'zh-TW', pageTitle: 'T' });
+    await until(() => llmCalls().length === 1);
+    port.disconnect();
+    await until(() => signals[0].aborted);
+    expect(signals[0].aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(llmCalls()).toHaveLength(1);
+  });
+
+  it('使用者正在看的分頁優先：背景分頁的請求讓出伺服器，之後再繼續（D26）', async () => {
+    const signals = hangUntilAborted();
+    const background = connectPort(chromeMock);
+    background.port.deliver({
+      type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 0, text: 'Background tab text' }], targetLang: 'zh-TW', pageTitle: 'T', hidden: true,
+    });
+    await until(() => llmCalls().length === 1);
+    const front = connectPort(chromeMock);
+    front.port.deliver({
+      type: MSG.TRANSLATE_SEGMENTS, segments: [{ id: 0, text: 'Front tab text' }], targetLang: 'zh-TW', pageTitle: 'T', hidden: false,
+    });
+    await until(() => front.received.flatMap((m) => m.results ?? []).length === 1
+      && background.received.flatMap((m) => m.results ?? []).length === 1);
+    expect(signals[0].aborted).toBe(true);
+    expect(llmCalls().slice(1).map(sentTexts)).toEqual([['Front tab text'], ['Background tab text']]);
+  });
+
   it('安裝時建立右鍵選單「用 LLM 翻譯選取的文字」', async () => {
     await chromeMock.listeners.installed();
     expect(chromeMock.contextMenus.create).toHaveBeenCalledWith(

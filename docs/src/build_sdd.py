@@ -67,6 +67,16 @@ table([
      "伺服器每秒約產生 6 個 token，一段 600 字的段落要 30 秒以上才寫完，整段完成才顯示時畫面會長時間沒有變化；"
      "邊產生邊顯示後讀者一直有新文字可讀。長段落單獨送出，不讓同批的短段落跟著等，段落數不符也只影響一段；"
      "已預先翻譯的段落佔滿佇列時，新捲到的畫面要排在後面，所以由網頁端告知新的順序", "PER-001、FNR-007"),
+    ("D24", "三種服務使用不同的送出與顯示方式",
+     "自架伺服器每秒只產生約 6 個 token → 逐字串流、長段落單獨送出；Gemini 25 段約 1～3 秒但每分鐘限 15 個請求 → 整批一次回傳、"
+     "譯文整段一起出現；自訂服務速度不確定 → 逐段串流，不支援串流時自動改為整批", "PER-001、PER-004、EIR-004"),
+    ("D25", "提示詞依目標語言與風格細化，並分為完整版與精簡版",
+     "實測 Gemini 會用大陸用語、新舊模型都會在原文沒有連結的地方自行加入佔位符；各語言列出用語、標點與語序要求，"
+     "風格依語言補充（です・ます調、您／你、英文是否縮寫）。自架伺服器讀提示詞較慢且原本就會用台灣用語，改用精簡版；"
+     "每次相同的部分放在最前面，伺服器可重複使用提示詞快取", "FNR-016、FNR-004"),
+    ("D26", "優先翻譯使用者正在看的地方",
+     "使用者直接跳到頁面中段、或切到其他分頁時，不必等不想看的內容翻完：取消只剩畫面外段落的請求、背景分頁讓出伺服器；"
+     "已顯示的譯文保留，其餘稍後再翻", "PER-001、FNR-010"),
     ("D21", "自架伺服器錯開送出，最多同時 2 個請求",
      "同時送出會讓兩個請求一起讀提示詞，第一段譯文變慢；等前一個開始產生譯文才送下一個，兼顧第一段速度與整體速度", "PER-001、PER-004"),
     ("D17", "容器中散落的文字與行內元素也作為翻譯單位，需要時包進 <span>",
@@ -88,7 +98,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（15 個檔案、148 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（15 個檔案、159 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs、e2e-bfcache.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -209,6 +219,15 @@ para("產生中的譯文與重排（D23）：串流時回應解析器除了每�
      "Content Script 先以純文字顯示（狀態 streaming，佔位符移除，連結在整段完成時才放回），整段完成後照常以 BATCH_RESULT 覆蓋；"
      "失敗時把該段放回原文。接近畫面的段落一律立刻送出，並以 PRIORITIZE 告訴 Background 所有等待中段落依畫面位置的順序"
      "（使用者捲動停止 250 毫秒後也會送一次），Background 依此重排還沒送出的段落；預先翻譯的段落仍受 flow.inFlight 上限限制。")
+para("優先翻譯使用者正在看的地方（D26）：PRIORITIZE 另外附上畫面上的段落（onScreen）。畫面上有段落還在佇列中，"
+     "而某個進行中的請求剩下的段落都不在接下來會讀到的範圍（畫面上與下方預先翻譯範圍內，例如請求翻的是已經捲過的開頭）時，Background 以 AbortController 取消該請求（LLM 用戶端丟出 CancelledError，不重試、"
+     "不回報失敗），已顯示的譯文寫入快取，其餘段落放回佇列。分頁切到背景或回到前景時，Content Script 送出 VISIBILITY；"
+     "背景分頁的工作輪到時，如果前景分頁也在等就讓它先送，前景分頁有新段落時也會取消背景分頁進行中的請求。"
+     "port 中斷（關閉分頁、還原）時一併取消該分頁進行中的請求。")
+para("服務差異與提示詞（D24、D25）：各服務的 stream、partial、stagger、批次上限與 prompt 設定見 shared/providers.js。"
+     "提示詞依序為：固定規則（JSON 陣列、佔位符只能使用原文有的、保留網址與程式碼、意譯而非逐字翻譯、介面文字用目標語言網站的慣用說法）、"
+     "目標語言要求（shared/languages.js 的 guide 或精簡版 brief）、風格（shared/preferences.js，通用說明加上該語言的補充）、術語表、"
+     "重新翻譯要求、頁面標題，最後才是段落數。LLM 用戶端也會移除譯文中原文沒有的佔位符（dropUnknownPlaceholders），避免連結套到錯的字。")
 para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 LLM 翻譯選取的文字」（只在有選取文字時出現）。"
      "點選後瀏覽器授予 activeTab 權限，Background 注入 Content Script 並送出 SHOW_SELECTION；"
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"

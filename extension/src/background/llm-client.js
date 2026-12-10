@@ -8,7 +8,8 @@
 import { parseTranslationArray, ArrayStreamParser } from './response-parser.js';
 import { getLanguage } from '../shared/languages.js';
 import { isKeyAllowedFor } from '../shared/key-guard.js';
-import { getStyle, relevantTerms } from '../shared/preferences.js';
+import { stylePrompt, relevantTerms } from '../shared/preferences.js';
+import { dropUnknownPlaceholders } from './quality.js';
 
 export const DEFAULTS = {
   timeoutMs: 90_000,          // RLR-001
@@ -24,6 +25,14 @@ export class LlmError extends Error {
     this.retryable = retryable;
     /** 伺服器要求等待的時間（HTTP 429）；null 表示不是請求次數限制 */
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** 呼叫端取消了請求（例如使用者捲到別處、切換分頁），不重試也不回報為翻譯失敗 */
+export class CancelledError extends Error {
+  constructor() {
+    super('翻譯已取消');
+    this.name = 'CancelledError';
   }
 }
 
@@ -52,31 +61,42 @@ async function rateLimitError(res) {
  * @param {string} [context.style]  翻譯風格 id（FNR-016）
  * @param {{source: string, target: string}[]} [context.glossary]  術語表（FNR-015），只附上這批用得到的詞條
  * @param {boolean} [context.insist]  這些文字上次被原樣回傳，要求這次一定要翻譯
+ * @param {'full'|'compact'} [context.detail]  語言要求用完整版或精簡版（依服務而定，見 shared/providers.js）
  */
-export function buildMessages(texts, { targetLang, pageTitle, style, glossary, insist } = {}) {
-  const lang = getLanguage(targetLang).promptName;
-  const rules = [
+export function buildMessages(texts, { targetLang, pageTitle, style, glossary, insist, detail = 'full' } = {}) {
+  const language = getLanguage(targetLang);
+  const lang = language.promptName;
+  const guide = detail === 'compact' ? language.brief ?? language.guide : language.guide;
+  // 每個請求都相同的部分放在前面，伺服器有提示詞快取時可以重複使用；段落數、標題等每次不同的放最後
+  const lines = [
     `You are a professional web page translator. Translate every string in the user's JSON array into ${lang}.`,
     'Rules:',
-    `1. Return ONLY a JSON array of strings with exactly ${texts.length} items, in the same order. No explanations, no code fences.`,
-    '2. Keep placeholder tags such as <0>, </0> and <1/> unchanged, placed around the corresponding translated words.',
-    '3. Keep URLs, code, numbers and names that should not be translated as they are.',
-    `4. If a string is already in ${lang}, return it unchanged.`,
+    '- Return ONLY a JSON array of strings, one translation per input string, in the same order. No explanations, no code fences.',
+    '- Keep placeholder tags such as <0>, </0> and <1/> unchanged, placed around the corresponding translated words. '
+      + 'Use only the tags that appear in that same input string; never add tags to a string that has none.',
+    '- Keep URLs, code, numbers and names that should not be translated as they are.',
+    `- If a string is already in ${lang}, return it unchanged.`,
+    '- Translate the meaning, not word by word: the result must read as if originally written in the target language, '
+      + 'without adding or leaving out information.',
+    '- Short strings such as buttons, menu items and headings are UI labels: translate them as the concise labels '
+      + 'that websites in the target language use.',
+    `${lang} guidelines:`,
+    ...guide.map((g) => `- ${g}`),
+    `Style: ${stylePrompt(style, language.code)}`,
   ];
-  if (insist) {
-    rules.push(`IMPORTANT: these strings were returned untranslated last time. Translate every one of them into ${lang} now. `
-      + 'Only names of people, products and brands, code and URLs may stay in the original language.');
-  }
-  const stylePrompt = getStyle(style).prompt;
-  if (stylePrompt) rules.push(`5. ${stylePrompt}`);
   const terms = relevantTerms(glossary, texts);
   if (terms.length > 0) {
-    rules.push(`${rules.length - 1}. Always translate these terms exactly as specified (source => translation):`);
-    for (const t of terms) rules.push(`   ${t.source} => ${t.target}`);
+    lines.push('Always translate these terms exactly as specified (source => translation):');
+    for (const t of terms) lines.push(`- ${t.source} => ${t.target}`);
   }
-  if (pageTitle) rules.push(`Context: the text comes from a web page titled "${pageTitle}".`);
+  if (insist) {
+    lines.push(`IMPORTANT: these strings were returned untranslated last time. Translate every one of them into ${lang} now. `
+      + 'Only names of people, products and brands, code and URLs may stay in the original language.');
+  }
+  if (pageTitle) lines.push(`Context: the text comes from a web page titled "${pageTitle}".`);
+  lines.push(`The input array has exactly ${texts.length} items, so return exactly ${texts.length} items.`);
   return [
-    { role: 'system', content: rules.join('\n') },
+    { role: 'system', content: lines.join('\n') },
     { role: 'user', content: JSON.stringify(texts) },
   ];
 }
@@ -85,12 +105,15 @@ export function buildMessages(texts, { targetLang, pageTitle, style, glossary, i
  * @param {(text: string) => void} [onContent]  有值時以串流方式讀取回應（stream: true），
  *   每收到一段文字就呼叫一次；伺服器不支援串流、回傳一般 JSON 時照常處理。
  */
-async function request(settings, path, init, timeoutMs, onContent) {
+async function request(settings, path, init, timeoutMs, onContent, signal) {
   // SFR-004：就算設定有誤，也絕不把 Google 金鑰送到其他伺服器
   if (!isKeyAllowedFor(settings.apiKey ?? '', settings.apiUrl)) {
     throw new LlmError('API Key 是 Google Gemini 的金鑰，不能送到其他伺服器，請到設定頁修正', { retryable: false });
   }
   const controller = new AbortController();
+  // 呼叫端取消時一併中斷連線，伺服器才會停止產生譯文
+  if (signal?.aborted) throw new CancelledError();
+  signal?.addEventListener('abort', () => controller.abort(), { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
@@ -187,10 +210,11 @@ async function readEventStream(res, onContent, timeoutMs, controller) {
  *   每段只呼叫一次；重試時已回報的段落不再回報
  * @param {(index: number, partial: string) => void} [options.onPartial]
  *   串流模式下，某段譯文還在產生時回報目前為止的文字（可能呼叫多次）
+ * @param {AbortSignal} [options.signal]  取消請求；取消時丟出 CancelledError
  * @returns {Promise<string[]>} 與 texts 一一對應的譯文
  */
 export async function translateTexts(settings, texts, context = {}, options = {}) {
-  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs, stream, onSegment, onPartial } = { ...DEFAULTS, ...options };
+  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs, stream, onSegment, onPartial, signal } = { ...DEFAULTS, ...options };
   const streaming = Boolean(stream && onSegment);
   const body = JSON.stringify({
     model: settings.model,
@@ -202,10 +226,10 @@ export async function translateTexts(settings, texts, context = {}, options = {}
   const report = (index, text) => {
     if (index >= texts.length || reported.has(index)) return;
     reported.add(index);
-    onSegment(index, text);
+    onSegment(index, dropUnknownPlaceholders(texts[index], text));
   };
   const partial = onPartial
-    ? (index, text) => { if (index < texts.length && !reported.has(index)) onPartial(index, text); }
+    ? (index, text) => { if (index < texts.length && !reported.has(index)) onPartial(index, dropUnknownPlaceholders(texts[index], text)); }
     : null;
   let lastError;
   let attempts = 0;
@@ -214,9 +238,11 @@ export async function translateTexts(settings, texts, context = {}, options = {}
     try {
       const parser = streaming ? new ArrayStreamParser(report, partial) : null;
       const data = await request(settings, '/chat/completions', { method: 'POST', body }, timeoutMs,
-        parser ? (piece) => parser.push(piece) : undefined);
-      return parseTranslationArray(data?.choices?.[0]?.message?.content, texts.length);
+        parser ? (piece) => parser.push(piece) : undefined, signal);
+      return parseTranslationArray(data?.choices?.[0]?.message?.content, texts.length)
+        .map((text, i) => dropUnknownPlaceholders(texts[i], text));
     } catch (e) {
+      if (signal?.aborted) throw new CancelledError();
       lastError = e;
       if (e instanceof LlmError && !e.retryable) break;
       if (e instanceof LlmError && e.retryAfterMs !== null) {
@@ -224,6 +250,7 @@ export async function translateTexts(settings, texts, context = {}, options = {}
         if (waits >= rateLimitWaits || e.retryAfterMs > maxRateLimitWaitMs) break;
         waits++;
         await sleep(e.retryAfterMs);
+        if (signal?.aborted) throw new CancelledError();
         continue;
       }
       attempts++;

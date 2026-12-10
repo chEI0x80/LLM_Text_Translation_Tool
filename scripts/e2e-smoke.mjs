@@ -75,8 +75,12 @@ try {
   await call(() => {
     const realFetch = globalThis.fetch;
     globalThis.__lttSent = [];
+    globalThis.__lttCancelled = []; // 被取消的請求中的文字（使用者捲到別處、切換分頁，D26）
     globalThis.fetch = (url, init) => {
-      try { globalThis.__lttSent.push(JSON.parse(JSON.parse(init.body).messages[1].content)); } catch { /* /models */ }
+      let texts = [];
+      try { texts = JSON.parse(JSON.parse(init.body).messages[1].content); } catch { /* /models */ }
+      if (texts.length > 0) globalThis.__lttSent.push(texts);
+      init?.signal?.addEventListener('abort', () => { globalThis.__lttCancelled.push(texts); });
       return realFetch(url, init);
     };
   });
@@ -261,6 +265,7 @@ try {
   // ---- 長頁面：只翻譯畫面附近，捲動後再翻（FNR-010） ----
   if (!process.env.E2E_SKIP_LONG) {
   const long = await openAndInject(longUrl);
+  const longStart = await call(() => globalThis.__lttSent.length);
   await long.send('ltt/translate-page', { targetLang: 'zh-TW' });
   const first = await long.settle();
   const stateOf = (id) => long.page.evaluate((i) => document.getElementById(i).getAttribute('data-ltt-state'), id);
@@ -283,8 +288,25 @@ try {
   const second = await long.settle();
   const sizes = await call((n) => globalThis.__lttSent.slice(n).map((texts) => texts.length), sentBefore);
   console.log(`捲動到底部後：${second.seconds} 秒；捲動期間 ${sizes.length} 個 LLM 請求，每個請求的段落數：${sizes.join(', ')}`, second.status);
-  check(sizes.length > 0 && sizes.filter((n) => n <= 2).length <= 1,
-    'FNR-007 捲動時陸續進入畫面的段落合併送出（只有一兩段的請求最多 1 個）');
+  // 段落只有在請求被取消（例如使用者已經遠遠捲過）後才會重送，其他情況重複送出代表伺服器做了白工
+  const longRequests = await call((n) => globalThis.__lttSent.slice(n), longStart);
+  const cancelled = await call(() => globalThis.__lttCancelled);
+  const cancelledTexts = new Set(cancelled.flat());
+  const seenTexts = new Set();
+  const resent = [];
+  const scrollStart = sentBefore - longStart;
+  const firstTime = []; // 捲動期間第一次送出的段落數（取消後重送的零碎段落不算）
+  longRequests.forEach((texts, i) => {
+    const fresh = texts.filter((t) => !seenTexts.has(t));
+    resent.push(...texts.filter((t) => seenTexts.has(t)));
+    if (i >= scrollStart && fresh.length > 0) firstTime.push(fresh.length);
+    texts.forEach((t) => seenTexts.add(t));
+  });
+  console.log(`長頁面共送出 ${longRequests.flat().length} 段；取消的請求 ${cancelled.length} 個，取消後重送 ${resent.length} 段`);
+  check(resent.every((t) => cancelledTexts.has(t)), 'PER-001 除了被取消的請求，沒有段落被重複送出翻譯');
+  // 開始捲動時與捲到底時，伺服器閒置，最先與最後進入畫面的零碎段落會立即送出（等著合併只會讓讀者多等）
+  check(sizes.length > 0 && firstTime.filter((n) => n <= 2).length <= 2,
+    'FNR-007 捲動時陸續進入畫面的段落合併送出（只有一兩段的請求最多 2 個：開始與結束時）');
   check(await stateOf('p119') === 'translated', 'FNR-010 捲動到底部後最後一段已翻譯');
   check(second.status.failed === 0, 'FNR-010 捲動後翻譯沒有失敗段落');
   await long.page.screenshot({ path: join(outDir, 'long-bottom.png') });

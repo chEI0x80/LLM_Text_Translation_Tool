@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { STYLES, getStyle, normalizeGlossary, relevantTerms } from '../extension/src/shared/preferences.js';
+import { STYLES, getStyle, stylePrompt, normalizeGlossary, relevantTerms } from '../extension/src/shared/preferences.js';
 import { buildMessages } from '../extension/src/background/llm-client.js';
 
 describe('翻譯風格（FNR-016）', () => {
@@ -8,11 +8,22 @@ describe('翻譯風格（FNR-016）', () => {
     expect(getStyle('unknown').id).toBe('general');
   });
 
-  it('正式、口語風格會加入提示詞，一般風格不加', () => {
-    const system = (style) => buildMessages(['Hi'], { targetLang: 'zh-TW', style })[0].content;
+  it('每種風格都加入提示詞，並依目標語言補充該語言的寫法', () => {
+    const system = (style, targetLang = 'zh-TW') => buildMessages(['Hi'], { targetLang, style })[0].content;
     expect(system('formal')).toContain('formal');
+    expect(system('formal')).toContain('「您」');
     expect(system('casual')).toContain('casual');
-    expect(system('general')).not.toMatch(/register/);
+    expect(system('casual')).toContain('「你」');
+    expect(system('general')).toContain('翻譯腔');
+    expect(system('general', 'ja')).toContain('です・ます調');
+    expect(system('casual', 'ja')).toContain('普通体');
+    expect(system('formal', 'en')).toContain('no contractions');
+  });
+
+  it('stylePrompt：語言沒有補充時只用通用說明；zh-CN 使用中文（zh）的補充', () => {
+    expect(stylePrompt('general', 'en')).toBe('Use a neutral, clear register that matches the tone of the original.');
+    expect(stylePrompt('formal', 'zh-CN')).toContain('「您」');
+    expect(stylePrompt('unknown', 'en')).toBe(stylePrompt('general', 'en'));
   });
 });
 
@@ -37,7 +48,7 @@ describe('術語表（FNR-015）', () => {
     const system = buildMessages(['Build an extension.'], { targetLang: 'zh-TW', glossary, style: 'formal' })[0].content;
     expect(system).toContain('extension => 擴充功能');
     expect(system).not.toContain('快取');
-    expect(system).toMatch(/5\. Use a formal/);
-    expect(system).toMatch(/6\. Always translate these terms/);
+    expect(system).toMatch(/Style: Use a formal/);
+    expect(system).toMatch(/Always translate these terms[^\n]*\n- extension => 擴充功能/);
   });
 });

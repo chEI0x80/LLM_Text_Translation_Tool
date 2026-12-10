@@ -39,3 +39,14 @@ export function partialLooksUntranslated(source, partial, targetLang) {
   if (targetLang.startsWith('zh') || targetLang === 'ja') return !CJK.test(out);
   return src.startsWith(out);
 }
+
+const PLACEHOLDER = /<(\d+)\/>|<(\d+)>|<\/(\d+)>/g;
+
+/**
+ * 移除原文中沒有的佔位符：實測 Gemini 偶爾會把普通的詞包成 <0>軟體</0>，
+ * 這樣原文的連結會套到錯的字上，或因佔位符不成對而整段改用純文字、連結消失。
+ */
+export function dropUnknownPlaceholders(source, translated) {
+  const known = new Set([...source.matchAll(PLACEHOLDER)].map((m) => m[1] ?? m[2] ?? m[3]));
+  return translated.replace(PLACEHOLDER, (tag, a, b, c) => (known.has(a ?? b ?? c) ? tag : ''));
+}

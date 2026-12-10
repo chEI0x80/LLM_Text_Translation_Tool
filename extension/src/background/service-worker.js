@@ -13,7 +13,7 @@ import { loadSettings, isConfigured } from '../shared/settings.js';
 import { getProvider } from '../shared/providers.js';
 import { injectContentScript } from '../shared/inject.js';
 import { takeBatch, createLimiter, createStaggeredLimiter } from './scheduler.js';
-import { translateTexts, listModels } from './llm-client.js';
+import { translateTexts, listModels, CancelledError } from './llm-client.js';
 import { TranslationCache, cacheKey } from './cache.js';
 import { looksUntranslated, partialLooksUntranslated } from './quality.js';
 import { ParseError } from './response-parser.js';
@@ -40,22 +40,35 @@ const PARTIAL_INTERVAL_MS = 300;
 const MAX_SELECTION_CHARS = 4000;
 
 // ---------------- 整頁翻譯 ----------------
+/** 所有翻譯中的分頁（連線） */
+const sessions = new Set();
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== PORT_NAME) return;
-  // 每個分頁一個連線，連線上有自己的待翻譯佇列
-  const session = { port, alive: true, pending: [], scheduled: false, started: false, chain: Promise.resolve() };
+  // 每個分頁一個連線，連線上有自己的待翻譯佇列；running 為進行中的請求（可以取消）
+  const session = {
+    port, alive: true, hidden: false, pending: [], running: new Set(),
+    scheduled: false, started: false, chain: Promise.resolve(),
+  };
+  sessions.add(session);
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // 頁面進入上一頁快取時會帶錯誤訊息，讀取後 Chrome 才不會記錄為未處理的錯誤
     session.alive = false; // 使用者已還原或關閉分頁：佇列中的段落不再翻譯
     session.pending.length = 0;
+    sessions.delete(session);
+    for (const r of session.running) r.controller.abort(); // 進行中的請求也停止，不再佔用伺服器
   });
   port.onMessage.addListener((msg) => {
     // 依收到的順序處理（讀設定、查快取都是非同步），段落才會依閱讀順序排進佇列
     if (msg.type === MSG.TRANSLATE_SEGMENTS) {
+      if (typeof msg.hidden === 'boolean') session.hidden = msg.hidden;
       session.chain = session.chain.then(() => handleSegments(session, msg)).catch(() => {});
     } else if (msg.type === MSG.PRIORITIZE) {
       // 排在 chain 後面：先前送來、還在查快取的段落進入佇列後才重排
-      session.chain = session.chain.then(() => prioritize(session, msg.ids)).catch(() => {});
+      session.chain = session.chain.then(() => prioritize(session, msg.ids, msg.onScreen, msg.nearby)).catch(() => {});
+    } else if (msg.type === MSG.VISIBILITY) {
+      session.hidden = Boolean(msg.hidden);
+      if (!session.hidden) yieldHiddenTabs(session);
     }
   });
 });
@@ -66,7 +79,7 @@ function sendTo(session, msg) {
 
 /** 提示詞與快取鍵共用的翻譯條件 */
 function translationContext(settings, targetLang, pageTitle) {
-  return { targetLang, pageTitle, style: settings.style, glossary: settings.glossary };
+  return { targetLang, pageTitle, style: settings.style, glossary: settings.glossary, detail: getProvider(settings).prompt ?? 'full' };
 }
 
 async function handleSegments(session, { segments, targetLang, pageTitle }) {
@@ -102,18 +115,52 @@ async function handleSegments(session, { segments, targetLang, pageTitle }) {
   };
   for (const s of misses) session.pending.push({ ...s, job });
   pump(session);
+  yieldHiddenTabs(session);
 }
 
 /**
  * PER-001：使用者捲動後，頁面送來等待中段落的新順序（畫面上的在前、預先翻譯的在後）。
  * 佇列中還沒送出的段落照這個順序重排，新捲到的畫面不必排在先前預先翻譯的段落後面。
  * 不在清單中的段落維持原本的相對順序，排在最後。
+ *
+ * 優先翻譯使用者正在看的地方（D26）：畫面上（onScreen）有段落還在佇列中，
+ * 而某個進行中的請求剩下的段落都不在 nearby（上方一個畫面到下方預先翻譯範圍內）——例如使用者直接跳到頁面中段、
+ * 請求翻的是已經遠遠捲過的開頭——就取消那個請求：已顯示的譯文保留，其餘段落放回佇列最後，稍後再翻。
+ * 翻的是接下來會讀到、或剛讀過的段落的請求不取消。
  */
-function prioritize(session, ids) {
-  if (!Array.isArray(ids) || session.pending.length < 2) return;
-  const rank = new Map(ids.map((id, i) => [id, i]));
-  const order = (s) => rank.get(s.id) ?? Infinity;
-  session.pending.sort((a, b) => order(a) - order(b)); // 穩定排序
+function prioritize(session, ids, onScreen, nearby = onScreen) {
+  if (Array.isArray(ids) && session.pending.length > 1) {
+    const rank = new Map(ids.map((id, i) => [id, i]));
+    const order = (s) => rank.get(s.id) ?? Infinity;
+    session.pending.sort((a, b) => order(a) - order(b)); // 穩定排序
+  }
+  if (!Array.isArray(onScreen) || onScreen.length === 0) return;
+  const visible = new Set(onScreen);
+  if (!session.pending.some((s) => visible.has(s.id))) return;
+  const near = new Set(nearby);
+  for (const r of session.running) {
+    if (!r.remaining().some((id) => near.has(id))) r.controller.abort();
+  }
+}
+
+/** 還有段落等著送出、而且使用者正在看的其他分頁 */
+function visibleTabWaiting(self) {
+  for (const s of sessions) {
+    if (s !== self && s.alive && !s.hidden && s.scheduled) return true;
+  }
+  return false;
+}
+
+/**
+ * 使用者正在看的分頁優先（D26）：它有段落要翻譯時，取消背景分頁進行中的請求
+ * （已顯示的譯文保留，其餘放回背景分頁的佇列，等沒有其他工作或切回該分頁時再翻）。
+ */
+function yieldHiddenTabs(self) {
+  if (self.hidden || self.pending.length === 0) return;
+  for (const s of sessions) {
+    if (s === self || !s.hidden) continue;
+    for (const r of s.running) r.controller.abort();
+  }
 }
 
 /**
@@ -130,6 +177,11 @@ function pump(session) {
   limiterFor(provider)(async (ready = () => {}) => {
     session.scheduled = false;
     if (!session.alive || session.pending.length === 0) return;
+    // 背景分頁輪到時，如果使用者正在看的分頁也在等，就讓它先送，自己重新排隊
+    if (session.hidden && visibleTabWaiting(session)) {
+      pump(session);
+      return;
+    }
     const { job } = session.pending[0];
     // PER-001：頁面的第一個請求只放少數段落（firstBatch），提示詞短、第一段譯文更早出現
     const limits = session.started || !job.provider.firstBatch
@@ -164,10 +216,18 @@ async function translateBatch(session, batch, { settings, context, provider }, r
     lastPartial = now;
     send({ type: MSG.PARTIAL_RESULT, id: batch[i].id, text });
   };
+  // 進行中的請求登記在分頁上，使用者捲到別處或切換分頁時可以取消（D26）
+  const controller = new AbortController();
+  const running = { controller, remaining: () => batch.filter((_, i) => !shown.has(i)).map((s) => s.id) };
+  session.running.add(running);
   let results;
   try {
-    const out = await translateTexts(settings, batch.map((s) => s.text), context,
-      { stream: provider.stream, onSegment, onPartial: provider.stream ? onPartial : undefined });
+    const out = await translateTexts(settings, batch.map((s) => s.text), context, {
+      stream: provider.stream,
+      onSegment,
+      onPartial: provider.stream && provider.partial ? onPartial : undefined,
+      signal: controller.signal,
+    });
     // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
     const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
     await retryUntranslated(settings, context, batch, final, (i) => !shown.has(i) && untranslated(i, final[i]));
@@ -175,9 +235,23 @@ async function translateBatch(session, batch, { settings, context, provider }, r
     writeCache(cacheablePairs(batch, final));
   } catch (e) {
     const rest = batch.map((_, i) => i).filter((i) => !shown.has(i));
-    results = e instanceof ParseError && rest.length > 1 && session.alive
-      ? await translateOneByOne(settings, context, batch, rest)
-      : rest.map((i) => ({ id: batch[i].id, error: e.message }));
+    // 已顯示的段落照樣寫入快取
+    const done = batch.map((_, i) => i).filter((i) => shown.has(i));
+    writeCache(cacheablePairs(done.map((i) => batch[i]), done.map((i) => shown.get(i))));
+    if (e instanceof CancelledError) {
+      // 被取消（不是失敗）：還沒顯示的段落放回佇列，頁面上維持等待中
+      if (session.alive) {
+        session.pending.push(...rest.map((i) => batch[i]));
+        pump(session);
+      }
+      results = [];
+    } else {
+      results = e instanceof ParseError && rest.length > 1 && session.alive
+        ? await translateOneByOne(settings, context, batch, rest)
+        : rest.map((i) => ({ id: batch[i].id, error: e.message }));
+    }
+  } finally {
+    session.running.delete(running);
   }
   if (results.length > 0) send({ type: MSG.BATCH_RESULT, results });
 }

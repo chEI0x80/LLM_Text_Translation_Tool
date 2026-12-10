@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { collectBlocks, toSegment, unwrapAll, attributeName } from '../extension/src/content/extractor.js';
 import { renderTranslation } from '../extension/src/content/renderer.js';
 import { OriginalStore } from '../extension/src/content/original-store.js';
-import { looksUntranslated, partialLooksUntranslated } from '../extension/src/background/quality.js';
+import { looksUntranslated, partialLooksUntranslated, dropUnknownPlaceholders } from '../extension/src/background/quality.js';
 
 const page = (html) => {
   document.body.innerHTML = html;
@@ -162,5 +162,13 @@ describe('partialLooksUntranslated（產生中的譯文是否先顯示）', () =
     expect(partialLooksUntranslated('Hello world again', 'Hello wor', 'fr')).toBe(true);
     expect(partialLooksUntranslated('Hello world again', 'Bonjour', 'fr')).toBe(false);
     expect(partialLooksUntranslated('Hello world', 'Hello', 'en')).toBe(false);
+  });
+});
+
+describe('dropUnknownPlaceholders（移除原文沒有的佔位符）', () => {
+  it('原文沒有佔位符時全部移除，原文有的保留', () => {
+    expect(dropUnknownPlaceholders('Download the software.', '下載<0>軟體</0>。')).toBe('下載軟體。');
+    expect(dropUnknownPlaceholders('Run <0/> now.', '立即執行<0/>和<1/>。')).toBe('立即執行<0/>和。');
+    expect(dropUnknownPlaceholders('Click <0>here</0>.', '點選<0>這裡</0>。')).toBe('點選<0>這裡</0>。');
   });
 });
