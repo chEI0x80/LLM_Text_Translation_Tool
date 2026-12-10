@@ -98,3 +98,17 @@ describe('translateTexts 串流模式（PER-001）', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).stream).toBeUndefined();
   });
 });
+
+describe('ArrayStreamParser 產生中的譯文（PER-001）', () => {
+  it('字串還沒結束時回報目前為止的文字，結尾沒收完的跳脫字元先略去', () => {
+    const partials = [];
+    const items = [];
+    const parser = new ArrayStreamParser((i, t) => items.push([i, t]), (i, t) => partials.push([i, t]));
+    parser.push('["第一');
+    parser.push('段\\');
+    parser.push('"引號\\u4e');
+    parser.push('2d", "第');
+    expect(partials).toEqual([[0, '第一'], [0, '第一段'], [0, '第一段"引號'], [1, '第']]);
+    expect(items).toEqual([[0, '第一段"引號中']]);
+  });
+});

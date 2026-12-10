@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { collectBlocks, toSegment, unwrapAll, attributeName } from '../extension/src/content/extractor.js';
 import { renderTranslation } from '../extension/src/content/renderer.js';
 import { OriginalStore } from '../extension/src/content/original-store.js';
-import { looksUntranslated } from '../extension/src/background/quality.js';
+import { looksUntranslated, partialLooksUntranslated } from '../extension/src/background/quality.js';
 
 const page = (html) => {
   document.body.innerHTML = html;
@@ -148,5 +148,19 @@ describe('looksUntranslated（譯文品質檢查）', () => {
 
   it('佔位符不影響判斷', () => {
     expect(looksUntranslated('Click <0>here</0> now', 'Click <0>here</0> now', 'zh-CN')).toBe(true);
+  });
+});
+
+describe('partialLooksUntranslated（產生中的譯文是否先顯示）', () => {
+  it('中文、日文譯文出現中日文字後才顯示', () => {
+    expect(partialLooksUntranslated('Copyright 2026. All rights', 'Copyright', 'zh-TW')).toBe(true);
+    expect(partialLooksUntranslated('Copyright 2026. All rights', '版權', 'zh-TW')).toBe(false);
+    expect(partialLooksUntranslated('Wikipedia is a free encyclopedia', 'Wikipedia 是', 'zh-TW')).toBe(false);
+  });
+
+  it('其他語言：與原文開頭相同時視為照抄', () => {
+    expect(partialLooksUntranslated('Hello world again', 'Hello wor', 'fr')).toBe(true);
+    expect(partialLooksUntranslated('Hello world again', 'Bonjour', 'fr')).toBe(false);
+    expect(partialLooksUntranslated('Hello world', 'Hello', 'en')).toBe(false);
   });
 });

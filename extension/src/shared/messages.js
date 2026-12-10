@@ -12,6 +12,10 @@ export const MSG = {
   // Content Script 會隨著捲動多次送出 TRANSLATE_SEGMENTS，每一批譯文各回一次 BATCH_RESULT
   TRANSLATE_SEGMENTS: 'ltt/translate-segments',
   BATCH_RESULT: 'ltt/batch-result',
+  // Background → Content Script：某段譯文還在產生中，先顯示目前為止的文字 { id, text }
+  PARTIAL_RESULT: 'ltt/partial-result',
+  // Content Script → Background：捲動後依畫面位置重排等待中的段落 { ids }（畫面上的在前）
+  PRIORITIZE: 'ltt/prioritize',
 
   // 設定頁 → Background（IIR-007）
   TEST_CONNECTION: 'ltt/test-connection',

@@ -185,10 +185,12 @@ async function readEventStream(res, onContent, timeoutMs, controller) {
  * @param {boolean} [options.stream]  使用串流回應，每段譯文完成就呼叫 onSegment（PER-001）
  * @param {(index: number, text: string) => void} [options.onSegment]
  *   每段只呼叫一次；重試時已回報的段落不再回報
+ * @param {(index: number, partial: string) => void} [options.onPartial]
+ *   串流模式下，某段譯文還在產生時回報目前為止的文字（可能呼叫多次）
  * @returns {Promise<string[]>} 與 texts 一一對應的譯文
  */
 export async function translateTexts(settings, texts, context = {}, options = {}) {
-  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs, stream, onSegment } = { ...DEFAULTS, ...options };
+  const { timeoutMs, retries, rateLimitWaits, maxRateLimitWaitMs, stream, onSegment, onPartial } = { ...DEFAULTS, ...options };
   const streaming = Boolean(stream && onSegment);
   const body = JSON.stringify({
     model: settings.model,
@@ -202,12 +204,15 @@ export async function translateTexts(settings, texts, context = {}, options = {}
     reported.add(index);
     onSegment(index, text);
   };
+  const partial = onPartial
+    ? (index, text) => { if (index < texts.length && !reported.has(index)) onPartial(index, text); }
+    : null;
   let lastError;
   let attempts = 0;
   let waits = 0;
   while (attempts <= retries) {
     try {
-      const parser = streaming ? new ArrayStreamParser(report) : null;
+      const parser = streaming ? new ArrayStreamParser(report, partial) : null;
       const data = await request(settings, '/chat/completions', { method: 'POST', body }, timeoutMs,
         parser ? (piece) => parser.push(piece) : undefined);
       return parseTranslationArray(data?.choices?.[0]?.message?.content, texts.length);

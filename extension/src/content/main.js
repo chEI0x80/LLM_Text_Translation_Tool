@@ -9,7 +9,7 @@
  */
 import { MSG, PORT_NAME, PAGE_STATE } from '../shared/messages.js';
 import { collectBlocks, toSegment, unwrapAll, WRAP_ATTR } from './extractor.js';
-import { renderTranslation, stripPlaceholders } from './renderer.js';
+import { renderTranslation, stripPlaceholders, partialText } from './renderer.js';
 import { OriginalStore, BLOCK_STATE } from './original-store.js';
 import { ViewportQueue, DomWatcher, sortByViewportPriority } from './page-monitor.js';
 import { loadSettings } from '../shared/settings.js';
@@ -19,6 +19,9 @@ import { showSelectionTranslation } from './selection-bubble.js';
 import { isOverlayNode } from './overlay.js';
 
 const KEEPALIVE_MS = 20_000;
+/** 捲動停止多久後重排翻譯順序 */
+const PRIORITY_DELAY_MS = 250;
+let priorityTimer = null;
 
 const store = new OriginalStore();
 let active = false;       // 是否處於翻譯模式
@@ -89,6 +92,7 @@ function translatePage(lang, { showOriginalOnHover = true } = {}) {
   loadSettings().then((s) => { flow = getProvider(s).flow; fill(); }).catch(() => {});
   watcher = new DomWatcher(onDomChange, isOwnNode);
   watcher.observe(document.body);
+  window.addEventListener('scroll', onScroll, { passive: true, capture: true });
   if (showOriginalOnHover) {
     hover = new HoverOriginal((block) => store.originalText(block));
     hover.enable();
@@ -122,23 +126,41 @@ function onNearViewport(blocks) {
 }
 
 /**
- * PER-001 送出節奏：等待譯文的段落維持在 flow.inFlight 段以內，讓伺服器隨時有下一批可做，
- * 又不會一次塞太多。有空位時：
- * 1. 先送接近畫面的段落，畫面上的最優先，已捲過去的最後（使用者快速捲動時不必等捲過去的段落）；
- * 2. 都送完了，就預先送出畫面下方 flow.readAheadScreens 個畫面內的段落，讀者閱讀時伺服器也持續翻譯。
+ * PER-001 送出節奏：
+ * 1. 接近畫面的段落一律立刻送出（畫面上的最優先，已捲過去的最後），並通知 Background
+ *    依畫面位置重排佇列，新捲到的畫面不會排在先前預先翻譯的段落後面；
+ * 2. 等待譯文的段落少於 flow.inFlight 段時，預先送出畫面下方 flow.readAheadScreens 個畫面內的段落，
+ *    讀者閱讀時伺服器也持續翻譯。預先翻譯有上限，所以不會佔滿佇列。
  */
 function fill() {
   if (!active) return;
-  let room = flow.inFlight - inFlight.size;
-  if (room <= 0) return;
-  const picked = [];
   if (waiting.length > 0) {
-    waiting = sortByViewportPriority(waiting);
-    picked.push(...waiting.splice(0, room));
-    room -= picked.length;
+    const near = sortByViewportPriority(waiting);
+    waiting = [];
+    requestTranslation(near);
+    sendPriority();
   }
-  if (room > 0 && waiting.length === 0) picked.push(...monitor.takeAhead(room, flow.readAheadScreens));
-  if (picked.length > 0) requestTranslation(picked);
+  const room = flow.inFlight - inFlight.size;
+  const ahead = room > 0 ? monitor.takeAhead(room, flow.readAheadScreens) : [];
+  if (ahead.length > 0) requestTranslation(ahead);
+}
+
+/** 依目前的畫面位置，把所有等待譯文的段落排序後告訴 Background（PER-001） */
+function sendPriority() {
+  clearTimeout(priorityTimer);
+  priorityTimer = null;
+  if (!active || !port || inFlight.size < 2) return;
+  const idOf = new Map();
+  for (const [id, { block }] of inFlight) if (!idOf.has(block)) idOf.set(block, id);
+  const ids = sortByViewportPriority([...idOf.keys()]).map((block) => idOf.get(block));
+  port.postMessage({ type: MSG.PRIORITIZE, ids });
+}
+
+/** 捲動停下來後重排一次 */
+function onScroll() {
+  if (inFlight.size < 2) return;
+  clearTimeout(priorityTimer);
+  priorityTimer = setTimeout(sendPriority, PRIORITY_DELAY_MS);
 }
 
 /** 轉成佔位符文字後送給 Background */
@@ -176,6 +198,13 @@ function ensurePort() {
 }
 
 function onPortMessage(msg) {
+  if (msg.type === MSG.PARTIAL_RESULT) {
+    // PER-001：譯文還在產生中，先顯示目前為止的文字（表單屬性等整段完成）
+    const entry = inFlight.get(msg.id);
+    const text = entry && !entry.attr ? partialText(msg.text) : '';
+    if (text.trim()) store.preview(entry.block, text);
+    return;
+  }
   if (msg.type !== MSG.BATCH_RESULT) return;
   for (const r of msg.results) {
     const entry = inFlight.get(r.id);
@@ -186,7 +215,8 @@ function onPortMessage(msg) {
       else store.replace(entry.block, (b) => renderTranslation(b, r.text, entry.inlineElements));
       counts.done++;
     } else {
-      // FNR-008、RLR-001：失敗的段落保留原文並標示
+      // FNR-008、RLR-001：失敗的段落保留原文並標示（已顯示一部分譯文的段落放回原文）
+      store.revert(entry.block);
       store.mark(entry.block, BLOCK_STATE.ERROR);
       counts.failed++;
       lastError = r.error ?? '翻譯失敗';
@@ -206,7 +236,10 @@ window.addEventListener('pagehide', (event) => {
   const p = port;
   port = null;
   p.disconnect(); // 自己呼叫 disconnect 不會觸發本端的 onDisconnect
-  waiting.push(...[...inFlight.values()].map((entry) => entry.block));
+  for (const { block } of inFlight.values()) {
+    store.revert(block); // 顯示到一半的譯文放回原文，回到頁面時重新翻譯整段
+    waiting.push(block);
+  }
   inFlight.clear();
   stopKeepAlive();
 });
@@ -216,6 +249,7 @@ window.addEventListener('pageshow', (event) => {
 
 function failInFlight(message) {
   for (const { block } of inFlight.values()) {
+    store.revert(block);
     store.mark(block, BLOCK_STATE.ERROR);
     counts.failed++;
     lastError = message;
@@ -243,6 +277,9 @@ function restorePage() {
   watcher = null;
   hover?.disable();
   hover = null;
+  window.removeEventListener('scroll', onScroll, { capture: true });
+  clearTimeout(priorityTimer);
+  priorityTimer = null;
   seen = new WeakSet();
   if (port) {
     const p = port;
@@ -265,6 +302,7 @@ function injectStyle() {
   style.id = 'ltt-style';
   style.textContent = `
     [data-ltt-state="pending"] { opacity: .55; transition: opacity .2s; }
+    [data-ltt-state="streaming"] { opacity: .8; }
     [data-ltt-state="error"] { outline: 1px dashed #d33; outline-offset: 2px; }
   `;
   (document.head ?? document.documentElement).appendChild(style);

@@ -15,7 +15,7 @@ import { injectContentScript } from '../shared/inject.js';
 import { takeBatch, createLimiter, createStaggeredLimiter } from './scheduler.js';
 import { translateTexts, listModels } from './llm-client.js';
 import { TranslationCache, cacheKey } from './cache.js';
-import { looksUntranslated } from './quality.js';
+import { looksUntranslated, partialLooksUntranslated } from './quality.js';
 import { ParseError } from './response-parser.js';
 
 /**
@@ -32,6 +32,9 @@ function limiterFor({ concurrency, stagger = false }) {
 }
 const cache = new TranslationCache(chrome.storage.local);
 const NOT_CONFIGURED = '尚未設定 LLM 服務，請到設定頁設定';
+
+/** 產生中的譯文送給頁面的最短間隔 */
+const PARTIAL_INTERVAL_MS = 300;
 
 /** 選取文字翻譯的長度上限 */
 const MAX_SELECTION_CHARS = 4000;
@@ -50,6 +53,9 @@ chrome.runtime.onConnect.addListener((port) => {
     // 依收到的順序處理（讀設定、查快取都是非同步），段落才會依閱讀順序排進佇列
     if (msg.type === MSG.TRANSLATE_SEGMENTS) {
       session.chain = session.chain.then(() => handleSegments(session, msg)).catch(() => {});
+    } else if (msg.type === MSG.PRIORITIZE) {
+      // 排在 chain 後面：先前送來、還在查快取的段落進入佇列後才重排
+      session.chain = session.chain.then(() => prioritize(session, msg.ids)).catch(() => {});
     }
   });
 });
@@ -99,6 +105,18 @@ async function handleSegments(session, { segments, targetLang, pageTitle }) {
 }
 
 /**
+ * PER-001：使用者捲動後，頁面送來等待中段落的新順序（畫面上的在前、預先翻譯的在後）。
+ * 佇列中還沒送出的段落照這個順序重排，新捲到的畫面不必排在先前預先翻譯的段落後面。
+ * 不在清單中的段落維持原本的相對順序，排在最後。
+ */
+function prioritize(session, ids) {
+  if (!Array.isArray(ids) || session.pending.length < 2) return;
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  const order = (s) => rank.get(s.id) ?? Infinity;
+  session.pending.sort((a, b) => order(a) - order(b)); // 穩定排序
+}
+
+/**
  * FNR-007 排隊合併：捲動時頁面每 150 毫秒就可能送來一兩個段落（例如只有一個標題），
  * 如果每次都各自送出請求，伺服器每次都要重新讀一遍提示詞，譯文會一個一個慢慢出現。
  * 所以段落先放進分頁的佇列，等輪到這個分頁送出請求時，才把累積的段落一次取出
@@ -116,7 +134,7 @@ function pump(session) {
     // PER-001：頁面的第一個請求只放少數段落（firstBatch），提示詞短、第一段譯文更早出現
     const limits = session.started || !job.provider.firstBatch
       ? job.provider.batch
-      : { ...job.provider.batch, maxSegments: job.provider.firstBatch };
+      : { ...job.provider.batch, ...job.provider.firstBatch };
     session.started = true;
     const batch = takeBatch(session.pending, limits, (s) => s.job.group === job.group);
     pump(session); // 剩下的段落排入下一輪；等待期間新送來的段落也會一起取出
@@ -136,10 +154,20 @@ async function translateBatch(session, batch, { settings, context, provider }, r
     shown.set(i, text);
     send({ type: MSG.BATCH_RESULT, results: [{ id: batch[i].id, text }] });
   };
+  // 還在產生中的譯文每 PARTIAL_INTERVAL_MS 送一次給頁面，長段落也能邊產生邊顯示
+  let lastPartial = 0;
+  const onPartial = (i, text) => {
+    ready();
+    const now = Date.now();
+    if (now - lastPartial < PARTIAL_INTERVAL_MS) return;
+    if (partialLooksUntranslated(batch[i].text, text, context.targetLang)) return;
+    lastPartial = now;
+    send({ type: MSG.PARTIAL_RESULT, id: batch[i].id, text });
+  };
   let results;
   try {
     const out = await translateTexts(settings, batch.map((s) => s.text), context,
-      { stream: provider.stream, onSegment });
+      { stream: provider.stream, onSegment, onPartial: provider.stream ? onPartial : undefined });
     // 已顯示的段落以顯示的譯文為準（重試時新的回應不再覆蓋），快取也存同樣的內容
     const final = out.map((text, i) => (shown.has(i) ? shown.get(i) : text));
     await retryUntranslated(settings, context, batch, final, (i) => !shown.has(i) && untranslated(i, final[i]));

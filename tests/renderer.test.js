@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { toSegment } from '../extension/src/content/extractor.js';
-import { buildFragment, renderTranslation, stripPlaceholders } from '../extension/src/content/renderer.js';
+import { buildFragment, renderTranslation, stripPlaceholders, partialText } from '../extension/src/content/renderer.js';
 import { OriginalStore, STATE_ATTR } from '../extension/src/content/original-store.js';
 
 const block = (html) => {
@@ -93,5 +93,48 @@ describe('OriginalStore（FNR-005、RLR-004）', () => {
     store.mark(p, 'error');
     store.restoreAll();
     expect(p.hasAttribute(STATE_ATTR)).toBe(false);
+  });
+});
+
+describe('產生中的譯文（PER-001）', () => {
+  it('partialText 移除佔位符與結尾沒寫完的佔位符', () => {
+    expect(partialText('立即點擊<0>這裡</0>。')).toBe('立即點擊這裡。');
+    expect(partialText('立即點擊<0>這裡<')).toBe('立即點擊這裡');
+    expect(partialText('立即點擊<0>這裡</0')).toBe('立即點擊這裡');
+    expect(partialText('立即點擊<1')).toBe('立即點擊');
+  });
+
+  it('先以純文字顯示，完成後換成含連結的譯文；還原時放回原本的節點', () => {
+    const p = block('<p>Click <a href="/x">here</a> now.</p>');
+    const originalHtml = p.innerHTML;
+    const link = p.querySelector('a');
+    const store = new OriginalStore();
+    const { inlineElements } = toSegment(p);
+
+    store.preview(p, '立即點擊');
+    expect(p.getAttribute(STATE_ATTR)).toBe('streaming');
+    expect(p.textContent).toBe('立即點擊');
+    expect(store.originalText(p)).toBe('Click here now.');
+
+    store.replace(p, (b) => renderTranslation(b, '立即點擊<0>這裡</0>。', inlineElements));
+    expect(p.getAttribute(STATE_ATTR)).toBe('translated');
+    expect(p.querySelector('a')).toBe(link);
+    expect(p.textContent).toBe('立即點擊這裡。');
+
+    store.restoreAll();
+    expect(p.innerHTML).toBe(originalHtml);
+    expect(p.querySelector('a')).toBe(link);
+  });
+
+  it('產生到一半失敗時 revert 放回原文', () => {
+    const p = block('<p>Click <a href="/x">here</a> now.</p>');
+    const originalHtml = p.innerHTML;
+    const store = new OriginalStore();
+    store.preview(p, '立即點');
+    store.revert(p);
+    expect(p.innerHTML).toBe(originalHtml);
+    expect(store.originalText(p)).toBeNull();
+    store.revert(p); // 沒有保存原文的區塊不受影響
+    expect(p.innerHTML).toBe(originalHtml);
   });
 });

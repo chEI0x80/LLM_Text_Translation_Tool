@@ -89,18 +89,41 @@ try {
     return n;
   });
 
+  // 畫面上看得到的譯文（含產生中的）字數：有變化就代表讀者有新東西可看
+  const shownInView = () => page.evaluate(() => {
+    const h = window.innerHeight;
+    let n = 0;
+    for (const el of document.querySelectorAll('[data-ltt-state="translated"], [data-ltt-state="streaming"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > 0 && r.top < h) n += el.textContent.length;
+    }
+    return n;
+  });
+
   const t0 = Date.now();
   await sw.evaluate(([id]) => chrome.tabs.sendMessage(id, { type: 'ltt/translate-page', targetLang: 'zh-TW' }), [tabId]);
   const waits = [];
   let worstGap = 0;
+  let worstVisibleGap = 0;
   for (let s = 0; s < SCREENS; s++) {
     const arrived = Date.now();
     let left = await untranslatedInView();
     // 畫面上有段落還沒翻好時，記錄新譯文出現的間隔（讀者看完已翻好的部分後要等多久）
     let lastProgress = arrived;
     let firstShown = null;
+    let chars = await shownInView();
+    let lastVisible = arrived;
+    let firstVisible = null;
     while (left > 0 && Date.now() - arrived < MAX_WAIT_MS) {
       await page.waitForTimeout(250);
+      const c = await shownInView();
+      if (c !== chars) {
+        const t = Date.now();
+        if (firstVisible === null) firstVisible = (t - arrived) / 1000;
+        else worstVisibleGap = Math.max(worstVisibleGap, (t - lastVisible) / 1000);
+        lastVisible = t;
+        chars = c;
+      }
       const now = await untranslatedInView();
       if (now < left) {
         const t = Date.now();
@@ -112,7 +135,8 @@ try {
     }
     const wait = (Date.now() - arrived) / 1000;
     waits.push(wait);
-    const first = firstShown === null ? '' : `，第一段 ${firstShown.toFixed(1)} 秒`;
+    const first = (firstShown === null ? '' : `，第一段 ${firstShown.toFixed(1)} 秒`)
+      + (firstVisible === null ? '' : `，畫面第一次有變化 ${firstVisible.toFixed(1)} 秒`);
     console.log(`畫面 ${s + 1}：等待 ${wait.toFixed(1)} 秒${first}${left > 0 ? `（逾時，仍有 ${left} 段）` : ''}（開始後 ${((Date.now() - t0) / 1000).toFixed(0)} 秒）`);
     if (s === SCREENS - 1) break;
     await page.waitForTimeout(READ_MS);
@@ -121,6 +145,7 @@ try {
   const sizes = await sw.evaluate(() => globalThis.__sizes);
   const total = waits.reduce((a, b) => a + b, 0);
   console.log(`總等待 ${total.toFixed(1)} 秒；第一個畫面 ${waits[0].toFixed(1)} 秒；之後平均 ${(waits.slice(1).reduce((a, b) => a + b, 0) / Math.max(1, waits.length - 1)).toFixed(1)} 秒、最長 ${Math.max(...waits.slice(1)).toFixed(1)} 秒；畫面上新譯文出現的最長間隔 ${worstGap.toFixed(1)} 秒`);
+  console.log(`等待中的畫面：畫面上譯文沒有任何變化的最長間隔 ${worstVisibleGap.toFixed(1)} 秒`);
   console.log(`LLM 請求 ${sizes.length} 個，段落數：${sizes.join(', ')}`);
 } finally {
   await context.close();

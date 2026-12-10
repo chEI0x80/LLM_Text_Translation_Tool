@@ -102,16 +102,30 @@ try {
       let lastProgress = first;
       let maxGap = 0;
       let done = status.done;
+      // 畫面上看得到的譯文（含產生中的）字數：有變化就代表讀者有新東西可看
+      const shownChars = () => page.evaluate(() => [...document.querySelectorAll('[data-ltt-state="translated"], [data-ltt-state="streaming"]')]
+        .reduce((n, el) => n + el.textContent.length, 0));
+      let chars = await shownChars();
+      let firstVisible = chars > 0 ? Date.now() : null;
+      let lastVisible = firstVisible;
+      let maxVisibleGap = 0;
       while (status.state === 'translating') {
         if (Date.now() - t0 > 900_000) throw new Error('翻譯超過 15 分鐘');
         await page.waitForTimeout(300);
         status = await send('ltt/get-status');
+        const now = Date.now();
         if (status.done > done) {
-          const now = Date.now();
           if (first === null) first = now;
           else maxGap = Math.max(maxGap, now - lastProgress);
           lastProgress = now;
           done = status.done;
+        }
+        const c = await shownChars();
+        if (c !== chars) {
+          if (firstVisible === null) firstVisible = now;
+          else maxVisibleGap = Math.max(maxVisibleGap, now - lastVisible);
+          lastVisible = now;
+          chars = c;
         }
       }
       const secs = (t) => ((t - t0) / 1000).toFixed(1);
@@ -120,6 +134,8 @@ try {
         seconds: secs(Date.now()),
         firstSeconds: first === null ? null : secs(first),
         maxGapSeconds: (maxGap / 1000).toFixed(1),
+        firstVisibleSeconds: firstVisible === null ? null : secs(firstVisible),
+        maxVisibleGapSeconds: (maxVisibleGap / 1000).toFixed(1),
       };
     };
     return { page, send, settle };
@@ -129,8 +145,9 @@ try {
   const { page, send, settle } = await openAndInject(pageUrl);
   const originalBody = await page.evaluate(() => document.body.innerHTML);
   await send('ltt/translate-page', { targetLang: 'zh-TW' });
-  const { status, seconds, firstSeconds, maxGapSeconds } = await settle();
-  console.log(`測試頁翻譯完成：${seconds} 秒（第一段譯文 ${firstSeconds} 秒，之後最長間隔 ${maxGapSeconds} 秒）`, status);
+  const { status, seconds, firstSeconds, maxGapSeconds, firstVisibleSeconds, maxVisibleGapSeconds } = await settle();
+  console.log(`測試頁翻譯完成：${seconds} 秒（第一段譯文 ${firstSeconds} 秒，之後最長間隔 ${maxGapSeconds} 秒；`
+    + `畫面第一次出現譯文 ${firstVisibleSeconds} 秒，畫面沒有變化的最長間隔 ${maxVisibleGapSeconds} 秒）`, status);
   await page.screenshot({ path: join(outDir, 'translated.png'), fullPage: true });
 
   const after = await page.evaluate(() => ({
@@ -248,7 +265,8 @@ try {
   const first = await long.settle();
   const stateOf = (id) => long.page.evaluate((i) => document.getElementById(i).getAttribute('data-ltt-state'), id);
   const firstSizes = await call(() => globalThis.__lttSent.map((texts) => texts.length));
-  console.log(`長頁面第一個畫面：${first.seconds} 秒（第一段譯文 ${first.firstSeconds} 秒，之後最長間隔 ${first.maxGapSeconds} 秒）；`
+  console.log(`長頁面第一個畫面：${first.seconds} 秒（第一段譯文 ${first.firstSeconds} 秒，之後最長間隔 ${first.maxGapSeconds} 秒；`
+    + `畫面第一次出現譯文 ${first.firstVisibleSeconds} 秒，畫面沒有變化的最長間隔 ${first.maxVisibleGapSeconds} 秒）；`
     + `至此所有 LLM 請求的段落數：${firstSizes.join(', ')}`, first.status);
   check(first.status.state === 'translated' && first.status.failed === 0, 'FNR-010 畫面附近的段落翻譯完成且沒有失敗');
   check(await stateOf('p0') === 'translated', 'FNR-010 第一段已翻譯');

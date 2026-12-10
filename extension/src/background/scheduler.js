@@ -31,21 +31,26 @@ export function makeBatches(segments, { maxSegments, maxChars } = DEFAULT_BATCH)
 }
 
 /**
- * 從佇列前端取出一批段落（會修改 queue），規則與 makeBatches 相同。
+ * 從佇列前端取出一批段落（會修改 queue），規則與 makeBatches 相同，另外：
+ * 長度達 soloChars 的長段落一律自成一批（PER-001）。長段落的譯文要產生很久，單獨送出時
+ * 不會讓同批的短段落（標題、清單）跟著等；LLM 把長段落拆成兩段而造成段落數不符時也只影響這一段。
  * 只取連續且 belongs() 為真的段落（例如翻譯條件相同），遇到不同條件的段落就停止。
  * @template {{text: string}} T
  * @param {T[]} queue
+ * @param {{maxSegments: number, maxChars: number, soloChars?: number}} [limits]
  * @param {(item: T) => boolean} [belongs]
  * @returns {T[]}
  */
-export function takeBatch(queue, { maxSegments, maxChars } = DEFAULT_BATCH, belongs = () => true) {
+export function takeBatch(queue, { maxSegments, maxChars, soloChars = Infinity } = DEFAULT_BATCH, belongs = () => true) {
   const batch = [];
   let chars = 0;
   while (queue.length > 0 && belongs(queue[0])) {
     const len = queue[0].text.length;
-    if (batch.length > 0 && (batch.length >= maxSegments || chars + len > maxChars)) break;
+    const solo = len >= soloChars;
+    if (batch.length > 0 && (solo || batch.length >= maxSegments || chars + len > maxChars)) break;
     batch.push(queue.shift()); // 單段超過上限時自成一批
     chars += len;
+    if (solo) break;
   }
   return batch;
 }

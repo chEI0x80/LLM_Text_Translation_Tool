@@ -63,16 +63,20 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
   const llmCalls = () => llmFetch.mock.calls;
   afterAll(() => vi.unstubAllGlobals());
 
+  /** 送出段落，等全部段落都有結果後回傳 BATCH_RESULT 訊息；lastAll 保留所有訊息（含產生中的譯文） */
+  let lastAll = [];
   const translate = async (texts) => {
-    const { port, received } = connectPort(chromeMock);
+    const { port, received: all } = connectPort(chromeMock);
+    lastAll = all;
+    const batches = () => all.filter((m) => m.type === MSG.BATCH_RESULT);
     port.deliver({
       type: MSG.TRANSLATE_SEGMENTS,
       segments: texts.map((text, id) => ({ id, text })),
       targetLang: 'zh-TW',
       pageTitle: 'T',
     });
-    await until(() => received.flatMap((m) => m.results).length === texts.length);
-    return received;
+    await until(() => batches().flatMap((m) => m.results).length === texts.length);
+    return batches();
   };
 
   it('第一次翻譯送出請求，第二次相同內容直接使用快取，不再送出請求', async () => {
@@ -129,14 +133,63 @@ describe('Background 翻譯快取流程（FNR-011、PER-003）與選取文字翻
     expect(received.flatMap((m) => m.results)).toEqual([
       { id: 0, text: '譯:Stream one' }, { id: 1, text: '譯:Stream two' }, { id: 2, text: '譯:Stream three' },
     ]);
+    // 第一段還在產生時，就先送出目前為止的譯文
+    const partials = lastAll.filter((m) => m.type === MSG.PARTIAL_RESULT);
+    expect(partials.length).toBeGreaterThan(0);
+    expect(partials[0].id).toBe(0);
+    expect('譯:Stream one'.startsWith(partials[0].text)).toBe(true);
+    expect(lastAll.indexOf(partials[0])).toBeLessThan(lastAll.findIndex((m) => m.type === MSG.BATCH_RESULT));
   });
+
+  it('產生中的譯文還沒有中文字時（可能在照抄原文）不先顯示', async () => {
+    llmFetch.mockImplementationOnce(async () => {
+      const content = JSON.stringify(['Copied English text 譯']);
+      const sse = [...content].map((ch) => `data: ${JSON.stringify({ choices: [{ delta: { content: ch } }] })}
+
+`).join('');
+      return new Response(`${sse}data: [DONE]
+
+`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    await translate(['Copied English text here']);
+    expect(lastAll.filter((m) => m.type === MSG.PARTIAL_RESULT).every((m) => /譯/.test(m.text))).toBe(true);
+  });
+
+  const sentSizes = () => llmCalls().map(([, init]) => JSON.parse(JSON.parse(init.body).messages[1].content).length);
 
   it('頁面的第一個請求只放 4 段，之後照批次上限合併（PER-001）', async () => {
     const texts = Array.from({ length: 24 }, (_, i) => `First batch ${i}`);
     const received = await translate(texts);
     expect(received.flatMap((m) => m.results)).toHaveLength(24);
-    const sizes = llmCalls().map(([, init]) => JSON.parse(JSON.parse(init.body).messages[1].content).length);
-    expect(sizes).toEqual([4, 16, 4]);
+    expect(sentSizes()).toEqual([4, 12, 8]);
+  });
+
+  it('300 字以上的長段落單獨送出，短段落合併（PER-001）', async () => {
+    const long = (n) => `Long paragraph ${n} ${'word '.repeat(70)}`;
+    const texts = ['Title A', long(1), 'Item B', 'Item C', long(2), 'Item D'];
+    await translate(texts);
+    expect(sentSizes()).toEqual([1, 1, 2, 1, 1]);
+  });
+
+  it('依頁面送來的新順序重排還沒送出的段落：捲到的畫面優先（PER-001）', async () => {
+    let release;
+    llmFetch.mockImplementationOnce(async (url, init) => {
+      await new Promise((r) => { release = r; }); // 第一個請求先不回覆
+      return llmReply(init);
+    });
+    const { port, received } = connectPort(chromeMock);
+    const send = (segments) => port.deliver({ type: MSG.TRANSLATE_SEGMENTS, segments, targetLang: 'zh-TW', pageTitle: 'T' });
+    const long = (n) => `Priority paragraph ${n} ${'word '.repeat(70)}`;
+    send([{ id: 0, text: long(0) }]);
+    await until(() => llmCalls().length === 1);
+    send([1, 2, 3].map((id) => ({ id, text: long(id) }))); // 預先翻譯的段落
+    send([{ id: 4, text: long(4) }]);                       // 使用者捲到的新畫面
+    port.deliver({ type: MSG.PRIORITIZE, ids: [4, 1, 2, 3] });
+    await new Promise((r) => setTimeout(r, 30));
+    release();
+    await until(() => received.flatMap((m) => m.results ?? []).length === 5);
+    const order = llmCalls().slice(1).map(([, init]) => JSON.parse(JSON.parse(init.body).messages[1].content)[0]);
+    expect(order).toEqual([long(4), long(1), long(2), long(3)]);
   });
 
   it('請求進行中陸續送來的零碎段落合併成下一個請求（FNR-007）', async () => {

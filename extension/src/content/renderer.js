@@ -67,6 +67,11 @@ export function stripPlaceholders(text) {
   return text.replace(TOKEN, '');
 }
 
+/** 產生中的譯文轉成純文字：移除佔位符，以及結尾還沒寫完的佔位符（例如「<1」） */
+export function partialText(text) {
+  return stripPlaceholders(text).replace(/<\/?\d*$/, '');
+}
+
 /**
  * 用譯文覆蓋區塊內容。
  * @returns {Map<Element, Node[]>} 被重複使用的行內元素與其原本的子節點（還原時放回）

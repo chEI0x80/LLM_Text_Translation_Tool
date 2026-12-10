@@ -46,11 +46,18 @@ export function parseTranslationArray(content, expectedLength) {
 /**
  * 逐步解析串流中的 JSON 字串陣列：每收到一段完整的字串就呼叫 onItem(index, text)，
  * 讓譯文不必等整批完成就能顯示（PER-001）。
+ * 有 onPartial 時，正在產生中的字串每收到新內容也會回報目前為止的文字，
+ * 長段落不必等整段寫完，讀者就能看到譯文逐步出現。
  * 開頭的 <think>…</think> 與 ```json 程式碼框會被略過；整批完成後仍以 parseTranslationArray 驗證。
  */
 export class ArrayStreamParser {
-  constructor(onItem) {
+  /**
+   * @param {(index: number, text: string) => void} onItem
+   * @param {(index: number, partial: string) => void} [onPartial]
+   */
+  constructor(onItem, onPartial = null) {
     this.onItem = onItem;
+    this.onPartial = onPartial;
     this.buf = '';
     this.pos = -1; // 尚未找到陣列開頭
     this.index = 0;
@@ -72,6 +79,21 @@ export class ArrayStreamParser {
         this.strStart = this.pos;
       } else if (c === ']') {
         this.done = true;
+      }
+    }
+    if (this.onPartial && this.strStart >= 0 && !this.done) this.reportPartial();
+  }
+
+  /** 回報正在產生中的字串；結尾若是還沒收完的跳脫字元（例如 \u4e），先略去那幾個字元 */
+  reportPartial() {
+    const raw = this.buf.slice(this.strStart + 1, this.pos);
+    for (let cut = 0; cut <= 6 && cut <= raw.length; cut++) {
+      try {
+        const text = JSON.parse(`"${raw.slice(0, raw.length - cut)}"`);
+        if (text) this.onPartial(this.index, text);
+        return;
+      } catch {
+        // 再少取一個字元試試
       }
     }
   }

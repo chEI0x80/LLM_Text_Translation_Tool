@@ -26,3 +26,16 @@ export function looksUntranslated(source, translated, targetLang) {
   if (targetLang.startsWith('zh') || targetLang === 'ja') return !CJK.test(out);
   return out === src;
 }
+
+/**
+ * 還在產生中的譯文是否可以先顯示：看起來像在照抄原文時先不顯示
+ * （例如中文譯文還沒出現任何中文字），避免畫面先出現原文、之後才換成譯文。
+ */
+export function partialLooksUntranslated(source, partial, targetLang) {
+  if (targetLang === 'en') return false;
+  const src = normalize(source);
+  if (CJK.test(src)) return false;
+  const out = normalize(partial);
+  if (targetLang.startsWith('zh') || targetLang === 'ja') return !CJK.test(out);
+  return src.startsWith(out);
+}

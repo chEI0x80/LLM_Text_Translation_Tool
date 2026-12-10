@@ -32,11 +32,14 @@ export const PROVIDERS = {
     fixedEndpoint: false,
     requiresKey: false,
     keyHint: '伺服器不需要金鑰時可留空',
-    batch: { maxSegments: 16, maxChars: 1200 }, // 短標題可多放幾個，長段落由字數上限控制
-    firstBatch: 4,  // 頁面的第一個請求只放 4 段：第一段譯文更早出現，之後的請求照常合併
+    // 伺服器每秒約產生 6 個 token，一個請求的長度決定了它佔住伺服器多久：
+    // 短段落（標題、清單）最多 12 段、600 字合併；300 字以上的長段落單獨送出。
+    // 每個請求約 30 秒內翻完，捲到新畫面時不必等一個很長的請求做完。
+    batch: { maxSegments: 12, maxChars: 600, soloChars: 300 },
+    firstBatch: { maxSegments: 4, maxChars: 300 }, // 頁面的第一個請求較小：第一段譯文更早出現
     concurrency: 2, // 最多同時 2 個請求，且錯開送出（stagger）
     stagger: true,  // 前一個請求開始回傳譯文後才送下一個：第一段不變慢，換批時不必等伺服器讀提示詞
-    stream: true,   // 每段譯文完成就顯示
+    stream: true,   // 譯文邊產生邊顯示（長段落也不必等整段寫完）
     flow: { inFlight: 36, readAheadScreens: 3 }, // 讀者閱讀時伺服器繼續翻譯下方 3 個畫面
   },
   gemini: {

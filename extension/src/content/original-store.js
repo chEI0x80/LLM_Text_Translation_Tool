@@ -9,6 +9,7 @@ export const STATE_ATTR = 'data-ltt-state';
 
 export const BLOCK_STATE = {
   PENDING: 'pending',       // 已送出翻譯，等待中
+  STREAMING: 'streaming',   // 譯文產生中，先顯示目前為止的文字
   TRANSLATED: 'translated', // 已覆蓋譯文
   ERROR: 'error',           // 翻譯失敗，保留原文
 };
@@ -36,15 +37,38 @@ export class OriginalStore {
    * 保存原文後覆蓋：apply 負責寫入譯文，可回傳被移動的行內元素與其原本的子節點（renderTranslation 的回傳值）
    */
   replace(block, apply) {
-    if (!this.originals.has(block)) {
-      this.originals.set(block, Array.from(block.childNodes));
-      this.texts.set(block, block.textContent.replace(/\s+/g, ' ').trim());
-    }
+    this.save(block);
     const moved = apply(block);
     if (moved) {
       for (const [el, children] of moved) if (!this.inner.has(el)) this.inner.set(el, children);
     }
     this.mark(block, BLOCK_STATE.TRANSLATED);
+  }
+
+  /**
+   * PER-001：譯文還在產生中時，先以純文字顯示目前為止的譯文（保存原文的方式與 replace 相同）。
+   * 行內元素（連結）在整段譯文完成、replace() 時才放回。
+   */
+  preview(block, text) {
+    this.save(block);
+    block.replaceChildren(block.ownerDocument.createTextNode(text));
+    this.mark(block, BLOCK_STATE.STREAMING);
+  }
+
+  /** 把單一區塊放回原文（產生中的譯文最後失敗、或要重新送出時），保留狀態標記由呼叫端決定 */
+  revert(block) {
+    const nodes = this.originals.get(block);
+    if (!nodes) return;
+    block.replaceChildren(...nodes);
+    this.originals.delete(block);
+    this.texts.delete(block);
+  }
+
+  save(block) {
+    if (!this.originals.has(block)) {
+      this.originals.set(block, Array.from(block.childNodes));
+      this.texts.set(block, block.textContent.replace(/\s+/g, ' ').trim());
+    }
   }
 
   /** 翻譯表單元素的屬性（按鈕標籤、提示文字），保存原本的值 */

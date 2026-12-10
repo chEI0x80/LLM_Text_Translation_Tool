@@ -116,3 +116,13 @@ describe('createStaggeredLimiter（PER-004）', () => {
     expect(order).toEqual(['a', 'b']);
   });
 });
+
+describe('takeBatch 長段落單獨送出（PER-001）', () => {
+  it('達 soloChars 的段落自成一批，前後的短段落照常合併', () => {
+    const queue = segs([10, 10, 400, 10, 10]);
+    const limits = { maxSegments: 10, maxChars: 600, soloChars: 300 };
+    expect(takeBatch(queue, limits).map((s) => s.id)).toEqual([0, 1]);
+    expect(takeBatch(queue, limits).map((s) => s.id)).toEqual([2]);
+    expect(takeBatch(queue, limits).map((s) => s.id)).toEqual([3, 4]);
+  });
+});

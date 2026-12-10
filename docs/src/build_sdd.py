@@ -63,6 +63,10 @@ table([
      "實測伺服器連續翻譯 200 段速度穩定（每段 3.5～4.3 秒），體感變慢是因為第一個畫面翻完後伺服器閒置、快速捲動時捲過的段落排在前面；只有網頁端知道段落位置", "PER-001、FNR-010"),
     ("D22", "自架伺服器每個頁面的第一個請求只放 4 段",
      "第一批放 14 段時第一段譯文約 18 秒才出現；先送 4 段可提早讓讀者有內容可讀，之後的請求仍照常合併，整體速度不受影響", "PER-001"),
+    ("D23", "長段落單獨送出、產生中的譯文先顯示、捲動後依畫面位置重排",
+     "伺服器每秒約產生 6 個 token，一段 600 字的段落要 30 秒以上才寫完，整段完成才顯示時畫面會長時間沒有變化；"
+     "邊產生邊顯示後讀者一直有新文字可讀。長段落單獨送出，不讓同批的短段落跟著等，段落數不符也只影響一段；"
+     "已預先翻譯的段落佔滿佇列時，新捲到的畫面要排在後面，所以由網頁端告知新的順序", "PER-001、FNR-007"),
     ("D21", "自架伺服器錯開送出，最多同時 2 個請求",
      "同時送出會讓兩個請求一起讀提示詞，第一段譯文變慢；等前一個開始產生譯文才送下一個，兼顧第一段速度與整體速度", "PER-001、PER-004"),
     ("D17", "容器中散落的文字與行內元素也作為翻譯單位，需要時包進 <span>",
@@ -84,7 +88,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（15 個檔案、138 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（15 個檔案、148 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs、e2e-bfcache.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -198,7 +202,13 @@ para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快�
 para("排隊合併（D16）：每個 port（分頁）有自己的待翻譯佇列。未命中快取的段落放入佇列後呼叫 pump()：每個分頁在排程器中"
      "最多只有一個等待中的工作，輪到時才以 takeBatch() 從佇列前端取出不超過批次上限、且翻譯條件（服務、模型、目標語言、"
      "頁面標題、風格、術語表）相同的段落。請求進行中送來的零碎段落因此會併入下一個請求。port 中斷（還原或關閉分頁）時清空佇列。"
-     "自架伺服器的第一個請求只取 4 段（firstBatch）：提示詞較短，第一段譯文較早出現，讀者馬上有內容可讀；之後的請求照批次上限合併（D22）。")
+     "自架伺服器的第一個請求只取 4 段、300 字（firstBatch）：提示詞較短，第一段譯文較早出現，讀者馬上有內容可讀；之後的請求照批次上限合併（D22）。"
+     "自架伺服器的批次上限為 12 段、600 字，300 字以上的長段落（soloChars）單獨成一個請求，每個請求約 30 秒內完成（D23）。")
+para("產生中的譯文與重排（D23）：串流時回應解析器除了每段完成時呼叫 onSegment，也在某段還沒寫完時呼叫 onPartial 回報目前為止的文字。"
+     "Background 每 300 毫秒最多送出一則 PARTIAL_RESULT；看起來在照抄原文（中文譯文還沒有中文字）時不送。"
+     "Content Script 先以純文字顯示（狀態 streaming，佔位符移除，連結在整段完成時才放回），整段完成後照常以 BATCH_RESULT 覆蓋；"
+     "失敗時把該段放回原文。接近畫面的段落一律立刻送出，並以 PRIORITIZE 告訴 Background 所有等待中段落依畫面位置的順序"
+     "（使用者捲動停止 250 毫秒後也會送一次），Background 依此重排還沒送出的段落；預先翻譯的段落仍受 flow.inFlight 上限限制。")
 para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 LLM 翻譯選取的文字」（只在有選取文字時出現）。"
      "點選後瀏覽器授予 activeTab 權限，Background 注入 Content Script 並送出 SHOW_SELECTION；"
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"
