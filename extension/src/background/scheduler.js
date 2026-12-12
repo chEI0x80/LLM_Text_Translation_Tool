@@ -2,11 +2,11 @@
  * BGS 1.3.1 翻譯排程器
  *
  * FNR-007：把段落合併成批次，每批不超過段落數與字元數上限（上限依服務而定，見 shared/providers.js）。
- * PER-004：同時進行的 LLM 請求數有上限（上限依服務而定，最多 MAX_CONCURRENCY）。
+ * PER-004：同時進行的 LLM 請求數有上限（預設依服務而定，使用者可調整為 1～MAX_CONCURRENCY）。
  */
 
 export const DEFAULT_BATCH = { maxSegments: 8, maxChars: 1200 };
-export const MAX_CONCURRENCY = 3;
+export const MAX_CONCURRENCY = 10;
 
 /**
  * @param {{id: number, text: string}[]} segments

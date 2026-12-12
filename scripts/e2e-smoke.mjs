@@ -363,14 +363,29 @@ try {
   await options.click('#save');
   check((await result()).includes('改選 Google Gemini'), 'SFR-004 自架伺服器填入 Gemini 網址時提示改選 Gemini');
 
-  await options.selectOption('#provider', 'custom');
-  check(await options.isVisible('#api-url') && await options.inputValue('#api-url') === '',
-    'UIR-005 選自訂服務時顯示空白的 API URL 欄位');
+  const providerValues = await options.$$eval('#provider option', (os) => os.map((o) => o.value));
+  check(providerValues.join(',') === 'selfHosted,gemini', `D27 服務選單只有自架伺服器／OpenAI 相容 API 與 Gemini 兩項（${providerValues}）`);
+  await options.fill('#api-url', '');
   await options.click('#save');
   check((await result()).startsWith('請輸入 API URL'), 'UIR-005 沒填 API URL 時不能儲存');
 
   // ---- 翻譯偏好（UIR-010、UIR-011）：變更後自動儲存 ----
   const stored = (key) => sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
+
+  // 同時送出的請求數拉桿（PER-004）
+  const setRange = (v) => options.$eval('#concurrency', (el, val) => {
+    el.value = String(val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, v);
+  const range = await options.$eval('#concurrency', (el) => [el.min, el.max].join('-'));
+  await setRange(5);
+  await options.waitForTimeout(300);
+  check(range === '1-10' && await stored('concurrency') === 5 && (await options.textContent('#concurrency-value')).trim() === '5',
+    'PER-004 拉桿範圍 1～10，調整後自動儲存並顯示目前數值');
+  await options.click('#concurrency-reset');
+  await options.waitForTimeout(300);
+  check(await stored('concurrency') == null, 'PER-004 「使用服務的預設值」清除自訂的同時請求數');
   await options.selectOption('#style', 'formal');
   await options.waitForTimeout(300);
   check(await stored('style') === 'formal', 'UIR-011 選擇翻譯風格後自動儲存');

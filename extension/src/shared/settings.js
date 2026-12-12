@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   style: 'general',          // FNR-016：general | formal | casual
   glossary: [],              // FNR-015：[{ source, target }]
   showOriginalOnHover: true, // FNR-013：滑鼠停在譯文上時顯示原文
+  concurrency: null,         // PER-004：同時送出的請求數 1～10；null 表示使用服務的預設值
 };
 
 export async function loadSettings() {

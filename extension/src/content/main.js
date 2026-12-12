@@ -13,7 +13,7 @@ import { renderTranslation, stripPlaceholders, partialText } from './renderer.js
 import { OriginalStore, BLOCK_STATE } from './original-store.js';
 import { ViewportQueue, DomWatcher, sortByViewportPriority } from './page-monitor.js';
 import { loadSettings } from '../shared/settings.js';
-import { getProvider, DEFAULT_FLOW } from '../shared/providers.js';
+import { flowFor, DEFAULT_FLOW } from '../shared/providers.js';
 import { HoverOriginal } from './hover-original.js';
 import { showSelectionTranslation } from './selection-bubble.js';
 import { isOverlayNode } from './overlay.js';
@@ -89,7 +89,7 @@ function translatePage(lang, { showOriginalOnHover = true } = {}) {
   counts = { total: blocks.length, done: 0, failed: 0 };
   monitor = new ViewportQueue(onNearViewport);
   watchBlocks(blocks);
-  loadSettings().then((s) => { flow = getProvider(s).flow; fill(); }).catch(() => {});
+  loadSettings().then((s) => { flow = flowFor(s); fill(); }).catch(() => {});
   watcher = new DomWatcher(onDomChange, isOwnNode);
   watcher.observe(document.body);
   window.addEventListener('scroll', onScroll, { passive: true, capture: true });

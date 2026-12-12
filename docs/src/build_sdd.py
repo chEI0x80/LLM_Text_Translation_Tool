@@ -33,7 +33,7 @@ table([
     ("佔位符（placeholder）", "以 <0>…</0>、<1/> 等編號標記代表段落中的連結、粗體、程式碼等行內元素，讓 LLM 翻譯後可放回原位。"),
     ("批次（batch）", "一次送給 LLM 的多個段落，以 JSON 字串陣列傳送。"),
     ("port", "chrome.runtime.connect 建立的長連線，Content Script 與 Background 以此雙向傳送多則訊息。"),
-    ("服務（provider）", "LLM 服務的預設設定：自架伺服器、Google Gemini、自訂 OpenAI 相容 API。"),
+    ("服務（provider）", "LLM 服務的預設設定：自架伺服器／OpenAI 相容 API、Google Gemini。"),
 ], [4.0, 12.0], ["名詞", "說明"])
 
 # ================= Chapter 2 =================
@@ -52,7 +52,7 @@ table([
     ("D5", "覆蓋前保存原始節點，還原時放回原節點", "還原後與原頁面完全相同，網頁原有的事件監聽仍有效", "FNR-005、RLR-004"),
     ("D6", "Content Script 與 Background 以 port 長連線溝通", "捲動時會多次送出段落、Background 逐批回傳，單次訊息無法做到", "IIR-003、IIR-004"),
     ("D7", "只翻譯畫面附近的段落（IntersectionObserver）", "長頁面不必一次全部翻譯，第一畫面較快出現，也節省 LLM 用量", "FNR-010、PER-001"),
-    ("D8", "批次大小與同時請求數依服務調整", "Gemini 每分鐘請求數有限 → 大批次、同時 3 個；自架伺服器同時處理多個請求會互相拖慢 → 錯開送出、最多 2 個，依閱讀順序翻譯", "FNR-007、PER-004"),
+    ("D8", "批次大小與同時請求數依服務調整", "Gemini 每分鐘請求數有限 → 大批次、預設同時 3 個；自架伺服器同時處理多個請求會互相拖慢 → 錯開送出、預設最多 2 個，依閱讀順序翻譯；同時請求數可由使用者調整（D27）", "FNR-007、PER-004"),
     ("D9", "採用 OpenAI 相容 API，並提供服務預設", "同一份程式可接自架伺服器、Gemini 與其他服務，互為備援", "EIR-004、DIC-003"),
     ("D10", "金鑰防呆分兩層：設定頁與 LLM 用戶端", "設定頁擋住錯誤設定；就算設定被繞過，用戶端也不會把 Google 金鑰送到其他伺服器", "SFR-004"),
     ("D11", "快取鍵包含服務網址、翻譯風格與該段用到的術語", "換服務、風格或修改相關術語後自動重新翻譯，不會顯示過期的譯文；無關的術語不影響既有快取", "FNR-011、FNR-015、FNR-016"),
@@ -67,9 +67,9 @@ table([
      "伺服器每秒約產生 6 個 token，一段 600 字的段落要 30 秒以上才寫完，整段完成才顯示時畫面會長時間沒有變化；"
      "邊產生邊顯示後讀者一直有新文字可讀。長段落單獨送出，不讓同批的短段落跟著等，段落數不符也只影響一段；"
      "已預先翻譯的段落佔滿佇列時，新捲到的畫面要排在後面，所以由網頁端告知新的順序", "PER-001、FNR-007"),
-    ("D24", "三種服務使用不同的送出與顯示方式",
+    ("D24", "兩種服務使用不同的送出與顯示方式",
      "自架伺服器每秒只產生約 6 個 token → 逐字串流、長段落單獨送出；Gemini 25 段約 1～3 秒但每分鐘限 15 個請求 → 整批一次回傳、"
-     "譯文整段一起出現；自訂服務速度不確定 → 逐段串流，不支援串流時自動改為整批", "PER-001、PER-004、EIR-004"),
+     "譯文整段一起出現", "PER-001、PER-004、EIR-004"),
     ("D25", "提示詞依目標語言與風格細化，並分為完整版與精簡版",
      "實測 Gemini 會用大陸用語、新舊模型都會在原文沒有連結的地方自行加入佔位符；各語言列出用語、標點與語序要求，"
      "風格依語言補充（です・ます調、您／你、英文是否縮寫）。自架伺服器讀提示詞較慢且原本就會用台灣用語，改用精簡版；"
@@ -77,6 +77,10 @@ table([
     ("D26", "優先翻譯使用者正在看的地方",
      "使用者直接跳到頁面中段、或切到其他分頁時，不必等不想看的內容翻完：取消只剩畫面外段落的請求、背景分頁讓出伺服器；"
      "已顯示的譯文保留，其餘稍後再翻", "PER-001、FNR-010"),
+    ("D27", "移除「自訂」服務，同時請求數改由使用者以拉桿調整（1～10）",
+     "試用者回饋：自架伺服器與自訂服務都是 OpenAI 相容 API，功能相同，合併為一項較不易混淆，舊的自訂設定自動移到自架伺服器；"
+     "伺服器效能各不相同，固定的同時請求數不一定合適，改為預設值依服務而定、使用者可調。調高時預先送出的段落數一併放寬，"
+     "讓每個請求都有段落可送", "PER-004、EIR-004、UIR-012"),
     ("D21", "自架伺服器錯開送出，最多同時 2 個請求",
      "同時送出會讓兩個請求一起讀提示詞，第一段譯文變慢；等前一個開始產生譯文才送下一個，兼顧第一段速度與整體速度", "PER-001、PER-004"),
     ("D17", "容器中散落的文字與行內元素也作為翻譯單位，需要時包進 <span>",
@@ -98,7 +102,7 @@ table([
     ("extension/src/content/", "loader.js、main.js、extractor.js、renderer.js、original-store.js、page-monitor.js、hover-original.js、selection-bubble.js、overlay.js", "CTS 1.2"),
     ("extension/src/background/", "service-worker.js、scheduler.js、llm-client.js、response-parser.js、cache.js、quality.js", "BGS 1.3"),
     ("extension/src/shared/", "messages.js、settings.js、providers.js、languages.js、preferences.js、key-guard.js、inject.js", "共用"),
-    ("tests/", "Vitest 單元測試（15 個檔案、159 個測試）與測試頁 fixtures/sample.html", "—"),
+    ("tests/", "Vitest 單元測試（15 個檔案、162 個測試）與測試頁 fixtures/sample.html", "—"),
     ("scripts/", "e2e-smoke.mjs、e2e-bfcache.mjs 端對端測試、package.mjs 打包壓縮檔、try-llm.mjs LLM 試譯、debug-page.mjs 網站檢查", "—"),
     ("docs/", "SRS、SDD、STD 及其產生程式 docs/src/", "—"),
 ], [4.6, 9.0, 2.4], ["路徑", "內容", "元件"], size=10)
@@ -122,7 +126,10 @@ bullets([
 ])
 h(3, "3.1.2. 設定頁（UI 1.1.2）")
 bullets([
-    "LLM 服務選單：自架 LLM 伺服器（預設）、Google Gemini（備援）、自訂。",
+    "LLM 服務選單：自架伺服器／OpenAI 相容 API（預設）、Google Gemini（備援）。舊版的「自訂」設定開啟時自動移到自架伺服器（D27）。",
+    "翻譯偏好中的「同時送出的請求數」拉桿（1～10，UIR-012）：拖動時即時顯示數值，放開後自動儲存 concurrency；"
+    "未調整時為 null，使用該服務的預設值，並以「使用服務的預設值」按鈕恢復。說明文字標示目前服務的預設值，選 Gemini 時提醒免費方案每分鐘 15 個請求。",
+    "介面採卡片式設計：漸層標題列、分區卡片、圓角按鈕與開關，並依系統設定自動切換深色模式；Popup 使用相同配色。",
     "欄位依服務調整：Gemini 的網址與模型固定，收進預設收合的「進階設定」並放在 API Key 後面；其他服務的網址與模型為必填，展開並放在 API Key 前面。",
     "每個服務的網址、金鑰、模型分開保存於 profiles；切換服務時先把目前欄位存回原服務，再載入新服務的欄位，所以不會把 A 服務的金鑰帶到 B 服務。",
     "儲存前依序檢查：Gemini 必須有金鑰 → 網址必填且格式正確 → 按「儲存」時模型必填 → "
@@ -203,8 +210,9 @@ h(2, "3.3. Background（BGS 1.3）")
 h(3, "3.3.1. 主控與排程器（service-worker.js、scheduler.js）")
 para("Background 收到 TRANSLATE_SEGMENTS 時讀取設定，先查詢翻譯快取（3.3.4 節），命中的段落立即以一則 BATCH_RESULT 回傳；"
      "未命中的段落依目前服務的批次上限以 makeBatches() 分批，"
-     "每一批交給該服務的同時執行上限（createLimiter(concurrency)：其他服務 3）執行；自架伺服器使用 createStaggeredLimiter(2)："
-     "前一個請求開始收到譯文（呼叫 ready()）之後才送出下一個，最多同時 2 個。伺服器讀提示詞（約 7 秒）時，"
+     "每一批交給同時執行上限執行，上限為 concurrencyFor(settings)：使用者設定的 1～10，未設定時為服務預設值（Gemini 3、自架伺服器 2）；"
+     "Gemini 使用 createLimiter，自架伺服器使用 createStaggeredLimiter："
+     "前一個請求開始收到譯文（呼叫 ready()）之後才送出下一個，最多同時達到上限。伺服器讀提示詞（約 7 秒）時，"
      "另一個請求仍在產生譯文，譯文出現的間隔縮短，平均每段時間由約 4.6 秒降為約 3.0 秒（D21）；"
      "所有分頁、所有捲動送來的請求共用同一個上限，依送入順序（FIFO）執行，所以畫面上方的段落先翻譯。"
      "自架伺服器使用串流回應：LLM 用戶端每解析出一段譯文就呼叫 onSegment，Background 立即以只含該段的 BATCH_RESULT 回傳（D14）；"
@@ -233,9 +241,8 @@ para("右鍵選單（FNR-017）：安裝時以 chrome.contextMenus 建立「用 
      "之後 Content Script 以 TRANSLATE_TEXT 送回選取文字，Background 同樣先查快取，再經由同一個同時執行上限呼叫 LLM。"
      "選取文字上限 4,000 字。")
 table([
-    ("自架 LLM 伺服器（預設）", "使用者輸入", "使用者輸入", "不需要", "16 段／1,200 字元", "錯開送出最多 2 個、串流回應；每段完成即顯示"),
-    ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數；同時 3 個"),
-    ("自訂", "使用者輸入", "使用者輸入", "選填", "12 段／2,000 字元", "一般 OpenAI 相容服務的折衷值；同時 3 個"),
+    ("自架伺服器／OpenAI 相容 API（預設）", "使用者輸入", "使用者輸入", "選填", "12 段／600 字元（300 字以上單獨送出）", "預設錯開送出最多 2 個、串流回應；產生中的譯文先顯示"),
+    ("Google Gemini（備援）", "固定", "gemini-3.5-flash-lite", "必填", "25 段／4,000 字元", "免費方案每分鐘 15 個請求，用大批次減少請求數；預設同時 3 個"),
 ], [3.4, 1.8, 2.8, 1.4, 2.6, 4.0], ["服務", "網址", "模型", "金鑰", "批次上限", "理由"], size=10)
 h(3, "3.3.2. LLM 用戶端（llm-client.js）")
 para("translateTexts() 以 buildMessages() 組合提示詞後 POST /chat/completions（temperature 0.2），"
@@ -329,7 +336,7 @@ para("回應：取 choices[0].message.content，內容應為 [\"開始使用\", 
 h(2, "4.3. 資料儲存（chrome.storage.local）")
 code("""
 {
-  "provider":   "selfHosted",          // selfHosted | gemini | custom
+  "provider":   "selfHosted",          // selfHosted | gemini
   "apiUrl":     "http://<伺服器>/v1",  // 目前服務的設定，Background 讀取
   "apiKey":     "",
   "model":      "delta",

@@ -3,7 +3,7 @@
  *
  * FNR-009、UIR-005、UIR-006：選擇 LLM 服務、設定 API Key（及 API URL、模型名稱）並測試連線。
  * - Gemini：網址與模型固定，收進「進階設定」，使用者只需貼上 API Key（必填）。
- * - 自架伺服器、自訂：API URL 與模型名稱必填，API Key 可留空。
+ * - 自架伺服器／OpenAI 相容 API：API URL 與模型名稱必填，API Key 可留空。
  * - 每個服務分開保存網址、金鑰與模型，切換服務時欄位換成該服務自己的設定。
  * SFR-004：防止把 Gemini 金鑰或網址填到其他服務。
  * DIC-005：儲存時向使用者要求連線到該 LLM 伺服器的權限。
@@ -35,6 +35,11 @@ const settings = await loadSettings();
 const initial = getProvider(settings);
 /** 各服務的設定（含尚未儲存的輸入），切換服務時用來保存與還原欄位 */
 const profiles = structuredClone(settings.profiles ?? {});
+// 舊版的「自訂（OpenAI 相容 API）」已併入自架伺服器：沿用目前使用中的網址、金鑰與模型
+if (settings.provider === 'custom') {
+  profiles.selfHosted = { apiUrl: settings.apiUrl, apiKey: settings.apiKey, model: settings.model };
+}
+delete profiles.custom;
 // 舊版設定沒有 profiles：把目前的設定歸到目前的服務
 profiles[initial.id] ??= { apiUrl: settings.apiUrl, apiKey: settings.apiKey, model: settings.model };
 

@@ -2,79 +2,103 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
   <title>LLM 網頁翻譯 – 設定</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main>
-    <h1>LLM 網頁翻譯 – 設定</h1>
-    <p class="hint">支援任何相容 OpenAI API 格式的 LLM 服務。API Key 只會儲存在這台電腦的瀏覽器中。</p>
-
-    <form id="form">
-      <label>
-        LLM 服務
-        <select id="provider"></select>
-      </label>
-      <label id="key-field">
-        API Key
-        <span class="row">
-          <input id="api-key" type="password" autocomplete="off">
-          <button id="toggle-key" type="button">顯示</button>
-        </span>
-        <small id="key-hint" class="field-hint"></small>
-      </label>
-      <!-- 選 Gemini 時收合為「進階設定」；其他服務必須填寫，固定展開並移到 API Key 上方 -->
-      <details id="endpoint">
-        <summary>進階設定（API URL、模型名稱）</summary>
-        <label>
-          API URL
-          <input id="api-url" placeholder="http://伺服器位址:埠號/v1">
-        </label>
-        <label>
-          模型名稱
-          <input id="model" list="model-list" placeholder="按「測試連線」可自動帶入">
-          <datalist id="model-list"></datalist>
-        </label>
-      </details>
-
-      <div class="actions">
-        <button id="save" class="primary" type="submit">儲存</button>
-        <button id="test" type="button">測試連線</button>
+  <header class="hero">
+    <div class="hero-inner">
+      <span class="logo" aria-hidden="true">譯</span>
+      <div>
+        <h1>LLM 網頁翻譯 – 設定</h1>
+        <p>支援任何相容 OpenAI API 格式的 LLM 服務。API Key 只會儲存在這台電腦的瀏覽器中。</p>
       </div>
-    </form>
-
-    <div id="result" class="result" hidden aria-live="polite"></div>
-  </main>
-
-  <!-- 翻譯偏好：與 LLM 服務無關，變更後自動儲存 -->
-  <main id="preferences">
-    <h2>翻譯偏好 <small id="pref-saved" class="saved" hidden>已儲存</small></h2>
-    <label>
-      翻譯風格
-      <select id="style"></select>
-    </label>
-    <label class="check">
-      <input id="hover-original" type="checkbox">
-      滑鼠停在譯文上時顯示原文
-    </label>
-
-    <div class="glossary">
-      <div class="glossary-title">術語表 <small class="field-hint">翻譯時一律使用指定的譯詞（不分大小寫）</small></div>
-      <table>
-        <thead><tr><th>原文詞彙</th><th>指定譯詞</th><th></th></tr></thead>
-        <tbody id="glossary-rows"></tbody>
-      </table>
-      <button id="add-term" type="button">＋ 新增詞彙</button>
     </div>
-  </main>
+  </header>
 
   <main>
-    <h2>翻譯快取</h2>
-    <p class="hint">翻譯過的段落會保存在這台電腦，重複的內容不再送出請求。超過 30 天沒用到的譯文會自動刪除，最多保存 3,000 段。</p>
-    <div class="actions">
-      <span id="cache-info" class="cache-info">讀取中…</span>
-      <button id="clear-cache" type="button">清除快取</button>
-    </div>
+    <section class="card">
+      <h2><span class="step">1</span>LLM 服務</h2>
+      <form id="form">
+        <label>
+          <span class="field-label">LLM 服務</span>
+          <select id="provider"></select>
+        </label>
+        <label id="key-field">
+          <span class="field-label">API Key</span>
+          <span class="row">
+            <input id="api-key" type="password" autocomplete="off">
+            <button id="toggle-key" type="button">顯示</button>
+          </span>
+          <small id="key-hint" class="field-hint"></small>
+        </label>
+        <!-- 選 Gemini 時收合為「進階設定」；自架伺服器必須填寫，固定展開並移到 API Key 上方 -->
+        <details id="endpoint">
+          <summary>進階設定（API URL、模型名稱）</summary>
+          <label>
+            <span class="field-label">API URL</span>
+            <input id="api-url" placeholder="http://伺服器位址:埠號/v1">
+          </label>
+          <label>
+            <span class="field-label">模型名稱</span>
+            <input id="model" list="model-list" placeholder="按「測試連線」可自動帶入">
+            <datalist id="model-list"></datalist>
+          </label>
+        </details>
+
+        <div class="actions">
+          <button id="save" class="primary" type="submit">儲存</button>
+          <button id="test" type="button">測試連線</button>
+        </div>
+      </form>
+
+      <div id="result" class="result" hidden aria-live="polite"></div>
+    </section>
+
+    <!-- 翻譯偏好：變更後自動儲存 -->
+    <section class="card" id="preferences">
+      <h2><span class="step">2</span>翻譯偏好 <small id="pref-saved" class="saved" hidden>✓ 已儲存</small></h2>
+      <label>
+        <span class="field-label">翻譯風格</span>
+        <select id="style"></select>
+      </label>
+
+      <div class="field" id="concurrency-field">
+        <div class="field-label range-label">
+          <label for="concurrency">同時送出的請求數</label>
+          <output id="concurrency-value" for="concurrency" class="badge">2</output>
+        </div>
+        <input id="concurrency" type="range" min="1" max="10" step="1">
+        <div class="range-scale" aria-hidden="true"><span>1</span><span>5</span><span>10</span></div>
+        <small id="concurrency-hint" class="field-hint"></small>
+        <button id="concurrency-reset" class="link" type="button">使用服務的預設值</button>
+      </div>
+
+      <label class="switch">
+        <input id="hover-original" type="checkbox">
+        <span class="track" aria-hidden="true"></span>
+        滑鼠停在譯文上時顯示原文
+      </label>
+
+      <div class="glossary">
+        <div class="field-label">術語表 <small class="field-hint">翻譯時一律使用指定的譯詞（不分大小寫）</small></div>
+        <table>
+          <thead><tr><th>原文詞彙</th><th>指定譯詞</th><th></th></tr></thead>
+          <tbody id="glossary-rows"></tbody>
+        </table>
+        <button id="add-term" type="button">＋ 新增詞彙</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">3</span>翻譯快取</h2>
+      <p class="hint">翻譯過的段落會保存在這台電腦，重複的內容不再送出請求。超過 30 天沒用到的譯文會自動刪除，最多保存 3,000 段。</p>
+      <div class="actions">
+        <span id="cache-info" class="cache-info">讀取中…</span>
+        <button id="clear-cache" type="button">清除快取</button>
+      </div>
+    </section>
   </main>
 
   <template id="term-row">

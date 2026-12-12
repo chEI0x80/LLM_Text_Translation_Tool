@@ -10,7 +10,7 @@
  */
 import { MSG, PORT_NAME } from '../shared/messages.js';
 import { loadSettings, isConfigured } from '../shared/settings.js';
-import { getProvider } from '../shared/providers.js';
+import { getProvider, concurrencyFor } from '../shared/providers.js';
 import { injectContentScript } from '../shared/inject.js';
 import { takeBatch, createLimiter, createStaggeredLimiter } from './scheduler.js';
 import { translateTexts, listModels, CancelledError } from './llm-client.js';
@@ -19,11 +19,13 @@ import { looksUntranslated, partialLooksUntranslated } from './quality.js';
 import { ParseError } from './response-parser.js';
 
 /**
- * PER-004：同時請求數依服務而定（見 shared/providers.js）。
+ * PER-004：同時請求數預設依服務而定（見 shared/providers.js），使用者可在設定頁調整為 1～10。
  * 同一個上限值共用一個排程器，所以多個分頁同時翻譯時也不會超過上限。
  */
 const limiters = new Map();
-function limiterFor({ concurrency, stagger = false }) {
+function limiterFor(settings) {
+  const concurrency = concurrencyFor(settings); // 使用者在設定頁調整的值，或服務的預設值
+  const { stagger = false } = getProvider(settings);
   const key = `${concurrency}:${stagger}`;
   if (!limiters.has(key)) {
     limiters.set(key, stagger ? createStaggeredLimiter(concurrency) : createLimiter(concurrency));
@@ -173,8 +175,7 @@ function yieldHiddenTabs(self) {
 function pump(session) {
   if (session.scheduled || session.pending.length === 0) return;
   session.scheduled = true;
-  const { provider } = session.pending[0].job;
-  limiterFor(provider)(async (ready = () => {}) => {
+  limiterFor(session.pending[0].job.settings)(async (ready = () => {}) => {
     session.scheduled = false;
     if (!session.alive || session.pending.length === 0) return;
     // 背景分頁輪到時，如果使用者正在看的分頁也在等，就讓它先送，自己重新排隊
@@ -347,7 +348,7 @@ async function translateSelection({ text, targetLang }) {
   const [hit] = await readCache([key]);
   if (hit !== undefined) return { ok: true, text: hit, cached: true };
   try {
-    const [translated] = await limiterFor(getProvider(settings))(() => translateTexts(settings, [source], context));
+    const [translated] = await limiterFor(settings)(() => translateTexts(settings, [source], context));
     writeCache(cacheablePairs([{ key, text: source }], [translated]));
     return { ok: true, text: translated };
   } catch (e) {
